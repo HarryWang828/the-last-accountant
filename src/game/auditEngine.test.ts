@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { DAYS } from './days';
 import { buildDayReport, evaluateVoucherDecision } from './auditEngine';
 import { GameController } from './state';
+import { pickDailyBook } from './books';
+import { getPlantPokeWhisper, getPlateSecretNote, pickGhostWhisper } from '../ui/DeskEasterEggs';
 
 describe('V3 Audit Engine, SAN Balance & Physical Secret Puzzle', () => {
   it('verifies SAN balance: compliant route survives cleanly to Day 7', () => {
@@ -94,9 +96,10 @@ describe('V3 Audit Engine, SAN Balance & Physical Secret Puzzle', () => {
   it('unlocks secret CRACK_07 compartment via 3 pipe knocks + 3 screw turns on Day 3', () => {
     const ctrl = new GameController();
     ctrl.startNewGame();
-    // 推进到 Day 3
+    // 推进到 Day 3（每日起床进食维持饱食度）
     for (let d = 1; d <= 2; d++) {
       ctrl.finishWakeUp();
+      ctrl.interactRation();
       ctrl.enterDesk();
       for (const v of DAYS[d - 1].vouchers) ctrl.submitVoucherDecision(v.expectedDecision);
       ctrl.advanceToNextDay();
@@ -133,10 +136,10 @@ describe('V3 Audit Engine, SAN Balance & Physical Secret Puzzle', () => {
     expect(leave.warningText).toContain('每一分钟摸鱼都在降低你的价值');
     expect(ctrl.getState().slackingWarnings).toBe(1);
 
-    // 回去拿 S 级完成 Day 1，次日投放槽应掉落纸质书
+    // 回去拿 S 级完成 Day 1，次日投放槽应掉落官方受控读物
     ctrl.enterDesk();
     for (const v of DAYS[0].vouchers) ctrl.submitVoucherDecision(v.expectedDecision);
-    expect(ctrl.getState().pendingBookInChute?.id).toBe('book1');
+    expect(ctrl.getState().pendingBookInChute?.id).toBe('obedient_1');
     ctrl.advanceToNextDay();
     const pick = ctrl.pickupBookFromChute();
     expect(pick.picked).toBe(true);
@@ -159,14 +162,120 @@ describe('V3 Audit Engine, SAN Balance & Physical Secret Puzzle', () => {
     const obeyRebel = evaluateVoucherDecision(3, day3RebelVoucher, 'reject', 90);
     expect(obeyRebel.followedManual).toBe(false);
     expect(obeyRebel.followedRebel).toBe(true);
-    expect(obeyRebel.sanDelta).toBe(-18);
+    expect(obeyRebel.sanDelta).toBe(-19);
 
     const day1Report = buildDayReport(
       DAYS[0],
       DAYS[0].vouchers.map((v) => evaluateVoucherDecision(1, v, v.expectedDecision, 90)),
-      90
+      90,
+      100,
+      0,
+      75
     );
     expect(day1Report.grade).toBe('S');
-    expect(day1Report.bookGranted?.id).toBe('book1');
+    expect(day1Report.bookGranted?.id).toBe('obedient_1');
+  });
+
+  it('triggers starvation ending if player skips rations and hunger hits 0', () => {
+    const ctrl = new GameController();
+    ctrl.startNewGame();
+    // Day 1 不吃饭
+    ctrl.finishWakeUp();
+    ctrl.enterDesk();
+    for (const v of DAYS[0].vouchers) ctrl.submitVoucherDecision(v.expectedDecision);
+    ctrl.advanceToNextDay();
+    expect(ctrl.getState().day).toBe(2);
+    expect(ctrl.getState().hunger).toBe(30);
+
+    // Day 2 还不吃饭，Day 3 起床饥饿归零触发饿死结局
+    ctrl.finishWakeUp();
+    ctrl.enterDesk();
+    for (const v of DAYS[1].vouchers) ctrl.submitVoucherDecision(v.expectedDecision);
+    ctrl.advanceToNextDay();
+    expect(ctrl.getState().phase).toBe('early_collapse');
+    expect(ctrl.getState().collapseReason).toBe('starvation');
+    expect(ctrl.getState().hunger).toBe(0);
+    ctrl.enterEndingReview();
+    expect(ctrl.getState().endingSummary?.collapseReason).toBe('starvation');
+    expect(ctrl.getState().endingSummary?.title).toContain('饿死');
+  });
+
+  it('scales hunger and SAN recovery by ration tier (worms minimal vs euphoric full)', () => {
+    const ctrl = new GameController();
+    ctrl.startNewGame();
+    ctrl.finishWakeUp();
+    const state = ctrl.getState();
+    state.hunger = 20;
+    state.san = 40;
+    state.rationTier = 'worms';
+    const wormsRes = ctrl.interactRation();
+    expect(wormsRes.hungerDelta).toBeLessThan(20);
+    expect(wormsRes.sanDelta).toBeGreaterThan(0);
+    expect(wormsRes.sanDelta).toBeLessThan(5);
+
+    const ctrl2 = new GameController();
+    ctrl2.startNewGame();
+    ctrl2.finishWakeUp();
+    const state2 = ctrl2.getState();
+    state2.hunger = 20;
+    state2.san = 40;
+    state2.rationTier = 'euphoric';
+    const euphoricRes = ctrl2.interactRation();
+    expect(euphoricRes.hungerDelta).toBeGreaterThan(55);
+    expect(euphoricRes.sanDelta).toBeGreaterThanOrEqual(14);
+  });
+
+  it('penalizes hatch 10s timeout by lowering grade and preserves minSan excluding Day 7', () => {
+    const ctrl = new GameController();
+    ctrl.startNewGame();
+    ctrl.finishWakeUp();
+    ctrl.interactRation();
+    ctrl.enterDesk();
+    ctrl.penalizeHatchTimeout();
+    expect(ctrl.getState().todayHatchPenalties).toBe(1);
+    for (const v of DAYS[0].vouchers) ctrl.submitVoucherDecision(v.expectedDecision);
+    // 全对本应是 S，因暗格超时抓拍一次强制降为 A
+    expect(ctrl.getState().dayReports[0].grade).toBe('A');
+
+    // 验证第 7 天过载不污染前 6 天 minSan 且加时递减
+    const minBeforeDay7 = ctrl.getState().minSan;
+    ctrl.getState().day = 7;
+    ctrl.enterDesk();
+    const t0 = ctrl.getState().overloadTimerSec;
+    ctrl.submitVoucherDecision('approve');
+    const b1 = ctrl.getState().overloadLastBonusSec;
+    ctrl.submitVoucherDecision('approve');
+    const b2 = ctrl.getState().overloadLastBonusSec;
+    expect(b1).toBeGreaterThan(b2);
+    expect(ctrl.getState().overloadTimerSec).toBeGreaterThan(t0);
+    expect(ctrl.getState().minSan).toBe(minBeforeDay7);
+  });
+
+  it('delivers daily dual-track books for both obedient and rebel routes regardless of grade', () => {
+    for (let day = 1; day <= 5; day++) {
+      const obedient = pickDailyBook(day, 80, 0);
+      const rebelByFlag = pickDailyBook(day, 85, 1);
+      const rebelByLowComp = pickDailyBook(day, 40, 0);
+      expect(obedient?.id).toBe(`obedient_${day}`);
+      expect(rebelByFlag?.id).toBe(`rebel_${day}`);
+      expect(rebelByLowComp?.id).toBe(`rebel_${day}`);
+      expect(obedient?.pages.length).toBe(2);
+      expect(rebelByFlag?.pages.length).toBe(2);
+    }
+    expect(pickDailyBook(6, 90, 0)).toBeUndefined();
+  });
+
+  it('triggers desk easter eggs cleanly without side effects', () => {
+    expect(getPlateSecretNote(1, 1).revealed).toBe(false);
+    expect(getPlateSecretNote(1, 2).revealed).toBe(false);
+    const r3 = getPlateSecretNote(1, 3);
+    expect(r3.revealed).toBe(true);
+    expect(r3.text).toContain('7740');
+
+    expect(getPlantPokeWhisper(2, 80, true, 1).length).toBeGreaterThan(6);
+    expect(getPlantPokeWhisper(5, 25, true, 1).length).toBeGreaterThan(6);
+
+    expect(pickGhostWhisper(2, 85)).toBeNull();
+    expect(pickGhostWhisper(5, 30)).not.toBeNull();
   });
 });

@@ -6,7 +6,7 @@
   GameState,
   RationTier
 } from '../game/types';
-import { GameController } from '../game/state';
+import { GameController, RATION_RECOVERY } from '../game/state';
 import { InteractiveTarget } from '../scene/RoomScene';
 import {
   DeskRenderInput,
@@ -14,6 +14,17 @@ import {
   DeskTab,
   renderDeskWorkbench
 } from './DeskWorkbench';
+import {
+  renderCoffeeProp,
+  renderPlantProp,
+  renderRationProp
+} from './PixelProps';
+import {
+  GHOST_FLASH_DURATION_MS,
+  getPlantPokeWhisper,
+  getPlateSecretNote,
+  pickGhostWhisper
+} from './DeskEasterEggs';
 
 export interface UIHooks {
   onStartGame: () => void;
@@ -34,6 +45,7 @@ export interface UIHooks {
   onKnockPipe: () => { replied: boolean; message: string };
   onTurnScrew: () => { unlockedNow: boolean; toggledOpen: boolean; isOpen: boolean; message: string };
   onCloseHatch: () => void;
+  onHatchTimeout: () => void;
   onSubmitDecision: (decision: AuditDecision) => void;
   onNextDay: () => void;
   onToggleMute: () => boolean;
@@ -51,6 +63,7 @@ const QTE_SWEEP_SPEED = 86; // 每秒指针移动的百分比
 const QTE_ZONE_MIN = 42;
 const QTE_ZONE_MAX = 62;
 const PIPE_FLASH_MS = 4500;
+const HATCH_MAX_SEC = 10;
 const WAKE_OPEN_MS = 1750;
 const TOAST_MS = 3400;
 const STAMP_SUBMIT_DELAY_MS = 480;
@@ -102,11 +115,10 @@ const FINALE_ACTS: FinaleAct[] = [
     ]
   },
   {
-    title: '第二幕 · 墙后的蜂巢',
+    title: '第二幕 · 电流巨塔与环形蜂巢',
     lines: [
-      '前墙缓缓升起，冷蓝色的光柱刺破烟雾。',
-      '你看见了：成千上万个亮着绿灯的隔间，一直延伸到视线的尽头。每一个隔间里，都有一个伏案的人类。',
-      '他们都在盖章。他们都在审单。他们都叫“会计”。'
+      '前墙轰然升起，深渊中央那座巨大的中空能量塔正咆哮着刺眼的冷蓝电弧。',
+      '一圈又一圈的发光办公室紧紧环绕着电流巨塔，向上下延伸至看不见的尽头——每一个隔间里，都有一个伏案盖章的人类。'
     ]
   },
   {
@@ -191,8 +203,10 @@ const GAME_UI_STYLES = `
 .meter .track { display: block; height: 7px; margin-top: 3px; background: #0d2116; border: 1px solid #244a31; }
 .meter .track i { display: block; height: 100%; }
 .meter.san .track i { background: #4bff8c; }
+.meter.hunger .track i { background: #f0a94d; }
 .meter.comp .track i { background: #7fb6ff; }
 .meter.rebel .track i { background: #ff6b6b; }
+.room-dock button.is-urgent { border-color: #f0a94d !important; color: #ffe4b5 !important; box-shadow: 0 0 12px rgba(240, 169, 77, 0.35); }
 .hud-right { display: flex; align-items: center; gap: 8px; }
 .hud-right button { font-size: 11px; padding: 4px 9px; }
 .hud-ration { font-size: 11px; color: #e6c07a; }
@@ -267,6 +281,10 @@ const GAME_UI_STYLES = `
   background: rgba(14, 34, 22, 0.7); border-left: 3px solid #2f6b46;
   color: #a9d8b8; font-size: 12.5px;
 }
+.monologue-list li.is-clue {
+  background: rgba(68, 48, 12, 0.72); border-left: 4px solid #ffd166;
+  color: #ffe394; font-weight: 700; text-shadow: 0 0 8px rgba(255, 209, 102, 0.35);
+}
 .mt-bottom { display: flex; align-items: center; gap: 12px; padding-top: 12px; border-top: 1px solid #1e3a28; }
 .mt-hint { font-size: 10px; color: #46705a; letter-spacing: 0.14em; }
 
@@ -331,16 +349,25 @@ const GAME_UI_STYLES = `
 .modal-card p { font-size: 12.5px; }
 .modal-card .modal-foot { margin-top: 14px; display: flex; justify-content: flex-end; }
 
+/* 像素风建模通用舞台与动画 */
+.pixel-prop { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+.pixel-prop .px-worm { animation: wormWiggle 720ms ease-in-out infinite alternate; transform-box: fill-box; transform-origin: center; }
+.pixel-prop .px-mist { animation: mistRise 1.8s ease-in-out infinite; }
+.pixel-prop .px-steam { animation: steamFloat 1.5s ease-in-out infinite; }
+.pixel-prop .px-bubble { animation: bubblePop 900ms steps(2, end) infinite; }
+.pixel-prop .px-pour { animation: pourPulse 320ms linear infinite alternate; }
+.pixel-prop .px-drop { animation: dropFall 680ms ease-in infinite; }
+@keyframes mistRise { 0%, 100% { opacity: 0.35; transform: translateY(2px); } 50% { opacity: 1; transform: translateY(-3px); } }
+@keyframes steamFloat { 0%, 100% { opacity: 0.3; transform: translateY(2px); } 50% { opacity: 0.95; transform: translateY(-3px); } }
+@keyframes bubblePop { 0% { opacity: 0.35; } 100% { opacity: 1; } }
+@keyframes pourPulse { 0% { opacity: 0.7; } 100% { opacity: 1; } }
+@keyframes dropFall { 0% { opacity: 0; transform: translateY(-5px); } 35% { opacity: 1; } 100% { opacity: 0; transform: translateY(8px); } }
+
 /* 投放槽 */
-.ration-box { display: flex; gap: 14px; align-items: center; border: 1px solid #1e3a28; background: rgba(12, 30, 20, 0.65); padding: 12px; }
-.ration-visual { width: 74px; height: 74px; display: flex; align-items: center; justify-content: center; border: 1px dashed #2f6b46; }
-.ration-icon { width: 48px; height: 48px; border: 2px solid #4bff8c; background: #123a26; }
-.ration-icon.is-empty { width: auto; height: auto; border: none; background: none; color: #46705a; font-size: 11px; }
-.ration-icon.reduced { height: 26px; border-color: #e6b85c; background: #3a2f10; }
-.ration-icon.euphoric { border-color: #ff8fd0; background: #4a1f38; box-shadow: 0 0 16px rgba(255, 143, 208, 0.5); }
-.ration-icon.worms { display: flex; flex-direction: column; justify-content: center; gap: 3px; border-color: #b9ad8f; background: #22201a; }
-.ration-icon.worms i { display: block; height: 4px; margin: 0 6px; background: #c9bf9f; animation: wormWiggle 700ms ease-in-out infinite alternate; }
-@keyframes wormWiggle { 0% { transform: translateX(-3px) scaleX(0.85); } 100% { transform: translateX(3px) scaleX(1.15); } }
+.ration-box { display: flex; gap: 14px; align-items: center; border: 1px solid #1e3a28; background: rgba(12, 30, 20, 0.65); padding: 10px 12px; margin-bottom: 10px; }
+.ration-visual { flex: 0 0 112px; width: 112px; height: 84px; display: flex; align-items: center; justify-content: center; border: 1px solid #23472f; background: #07120c; padding: 4px; }
+.ration-recovery { margin-top: 5px; font-size: 11px; color: #7dffab; letter-spacing: 0.04em; }
+@keyframes wormWiggle { 0% { transform: translateX(-2px) scaleX(0.92); } 100% { transform: translateX(2px) scaleX(1.08); } }
 .ration-name { color: #d5ffe2; font-size: 13px; margin-bottom: 4px; }
 .ration-desc { margin: 0; color: #8fb99c; font-size: 12px; }
 .eating-progress { display: none; margin-top: 12px; }
@@ -367,37 +394,31 @@ const GAME_UI_STYLES = `
 .qte-needle { position: absolute; top: 0; bottom: 0; width: 3px; background: #ff4545; box-shadow: 0 0 10px #ff4545; transform: translateX(-50%); }
 .qte-scale span { position: absolute; bottom: 2px; font-size: 9px; color: #6f9f80; }
 .qte-readout { font-size: 12px; color: #e6c07a; }
-.coffee-cup { display: flex; align-items: center; gap: 14px; margin: 8px 0 14px; }
-.coffee-visual { width: 62px; height: 62px; border: 2px solid #2f6b46; background: #101d16; position: relative; overflow: hidden; }
-.coffee-visual.perfect { background: #1b1409; }
-.coffee-visual.terrible { background: #0d0b09; }
-.coffee-visual.perfect::after {
-  content: '♨'; position: absolute; left: 50%; top: 2px; transform: translateX(-50%);
-  color: #cfe8d2; font-size: 14px; animation: steamRise 1.6s ease-in-out infinite;
-}
-@keyframes steamRise { 0% { opacity: 0.2; top: 8px; } 50% { opacity: 0.9; top: 0; } 100% { opacity: 0.2; top: 8px; } }
-.coffee-visual.terrible::after {
-  content: '···'; position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%);
-  color: #6b2020; font-size: 12px; animation: bubbleChurn 900ms steps(3, end) infinite;
-}
-@keyframes bubbleChurn { 0% { opacity: 0.3; } 100% { opacity: 1; } }
+.coffee-cup { display: flex; align-items: center; gap: 14px; margin: 8px 0 12px; }
+.coffee-visual { flex: 0 0 108px; width: 108px; height: 80px; border: 1px solid #23472f; background: #07120c; padding: 4px; position: relative; overflow: hidden; }
+.coffee-qte-head { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 .coffee-stack { display: flex; flex-direction: column; gap: 8px; }
 .coffee-stack button { width: 100%; }
 
 /* 绿植 */
 .plant-visual {
-  width: 96px; height: 96px; margin: 4px auto 12px; position: relative;
-  display: flex; align-items: flex-end; justify-content: center;
+  width: 118px; height: 104px; margin: 4px auto 10px; position: relative;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid #23472f; background: #07120c; padding: 4px; cursor: pointer;
+  transition: transform 140ms ease;
 }
-.plant-pot { width: 46px; height: 34px; background: #7c4a35; border: 2px solid #4d2c1d; }
-.plant-leaf { position: absolute; bottom: 30px; width: 42px; height: 42px; background: #3b8a47; border: 2px solid #245c2d; transform: rotate(-8deg); }
-.plant-visual.is-sick .plant-leaf { background: #3a3626; border-color: #26231a; transform: rotate(14deg) scaleY(0.8); }
-.plant-visual.is-dripping::after {
-  content: ''; position: absolute; top: 0; left: 50%; width: 3px; height: 12px;
-  background: #59a6c8; transform: translateX(-50%);
-  animation: plantDrip 700ms ease-in forwards;
+.plant-visual.is-poked { transform: rotate(-4deg) scale(1.04); }
+.plant-whisper {
+  margin: 0 0 8px; text-align: center; font-size: 11px; color: #ffe3ad;
+  font-style: italic; opacity: 0.92;
 }
-@keyframes plantDrip { 0% { opacity: 0; top: 0; } 30% { opacity: 1; } 100% { opacity: 0; top: 56px; } }
+/* 屏幕边缘幽灵余光（260ms 极短暂闪现，绝不阻挡操作） */
+.ghost-whisper {
+  position: fixed; right: 16px; bottom: 16px; z-index: 65; pointer-events: none;
+  font-size: 11px; letter-spacing: 0.08em; color: rgba(140, 255, 185, 0.52);
+  text-shadow: 0 0 8px rgba(75, 255, 140, 0.35); opacity: 0; transition: opacity 90ms linear;
+}
+.ghost-whisper.is-flash { opacity: 1; }
 .plant-obs { color: #a9d8b8; }
 .plant-quote {
   margin: 12px 0 0; padding: 10px 12px; font-size: 12.5px; color: #d5ffe2;
@@ -410,12 +431,13 @@ const GAME_UI_STYLES = `
 .book-chip.is-active { border-color: #e6b85c !important; color: #ffe3ad !important; }
 .paper-book-spread {
   display: flex; align-items: stretch; text-shadow: none;
-  background: #d9cba6; color: #241c12; border: 2px solid #6d5a35;
-  box-shadow: inset 0 0 46px rgba(120, 90, 40, 0.35);
+  background: #ebe0c2; color: #161008; border: 2px solid #6d5a35;
+  box-shadow: inset 0 0 36px rgba(120, 90, 40, 0.25);
 }
 .book-page {
-  flex: 1 1 0; min-height: 230px; padding: 14px 16px; font-size: 12.5px; line-height: 1.8;
-  background-image: repeating-linear-gradient(180deg, rgba(120, 90, 40, 0.07) 0 2px, transparent 2px 7px);
+  flex: 1 1 0; min-height: 230px; padding: 14px 16px; font-size: 12.5px; font-weight: 600; line-height: 1.8;
+  color: #161008; text-shadow: none;
+  background-image: repeating-linear-gradient(180deg, rgba(120, 90, 40, 0.06) 0 2px, transparent 2px 7px);
   white-space: pre-wrap;
 }
 .book-page.left { box-shadow: inset -16px 0 18px -12px rgba(60, 40, 10, 0.85); }
@@ -425,18 +447,34 @@ const GAME_UI_STYLES = `
 .book-nav { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; gap: 10px; }
 .book-page-num { font-size: 11px; color: #b99f6b; }
 
-/* ---------- 终幕 / 气体 / 崩溃 / 结局 ---------- */
-.finale-stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; pointer-events: none; }
-.finale-card {
-  width: min(680px, 94vw); background: rgba(6, 18, 12, 0.94); border: 2px solid #ff4545;
-  padding: 22px; box-shadow: 0 0 60px rgba(255, 69, 69, 0.18);
+/* ---------- 终幕电影底部字幕 / 气体 / 崩溃 / 结局 ---------- */
+.finale-stage {
+  position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: center;
+  padding: 0 14px max(12px, env(safe-area-inset-bottom)); pointer-events: none;
 }
-.finale-act { font-size: 13px; letter-spacing: 0.24em; color: #ff8a8a; margin-bottom: 12px; }
-.finale-lines p { margin: 8px 0; font-size: 13.5px; color: #d5ffe2; }
-.finale-dots { display: flex; gap: 8px; margin: 16px 0 14px; }
-.finale-dots i { width: 16px; height: 4px; background: #22402f; display: block; }
-.finale-dots i.is-done { background: #2f6b46; }
-.finale-dots i.is-on { background: #ff4545; box-shadow: 0 0 10px #ff4545; }
+.finale-stage::before {
+  content: ''; position: fixed; top: 0; left: 0; right: 0; height: 7dvh;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.86), rgba(0, 0, 0, 0)); pointer-events: none;
+}
+.finale-card {
+  width: min(860px, 96vw);
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 14px;
+  background: linear-gradient(180deg, rgba(4, 12, 18, 0.72), rgba(2, 7, 11, 0.92));
+  border-top: 1px solid rgba(94, 224, 255, 0.45);
+  border-bottom: 1px solid rgba(94, 224, 255, 0.22);
+  padding: 12px 18px;
+  box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.72);
+  pointer-events: auto;
+}
+.finale-text-col { flex: 1 1 auto; min-width: 0; }
+.finale-act { font-size: 11px; letter-spacing: 0.22em; color: #7be8ff; margin-bottom: 4px; text-transform: uppercase; }
+.finale-lines p { margin: 3px 0; font-size: 13px; line-height: 1.5; color: #e2fff0; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95); }
+.finale-ctrl-col { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.finale-dots { display: flex; gap: 6px; margin: 0; }
+.finale-dots i { width: 14px; height: 3px; background: #1e3b46; display: block; }
+.finale-dots i.is-done { background: #3b99b0; }
+.finale-dots i.is-on { background: #7be8ff; box-shadow: 0 0 8px #7be8ff; }
+.finale-ctrl-col .btn-big { padding: 7px 14px; font-size: 12px; letter-spacing: 0.08em; white-space: nowrap; }
 
 .gas-reset { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .gas-veil {
@@ -445,9 +483,13 @@ const GAME_UI_STYLES = `
   animation: gasBreath 2.4s ease-in-out infinite alternate;
 }
 @keyframes gasBreath { 0% { opacity: 0.45; } 100% { opacity: 0.95; } }
-.gas-text { position: relative; text-align: center; max-width: 560px; padding: 0 20px; }
-.gas-text h2 { color: #b8f2e6; letter-spacing: 0.22em; font-size: 18px; }
-.gas-text p { color: #8fb9b2; font-size: 12.5px; }
+.gas-text {
+  position: relative; text-align: center; max-width: min(560px, 90vw); padding: 18px 24px;
+  background: rgba(3, 14, 12, 0.86); border: 1px solid rgba(184, 242, 230, 0.55);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.78), 0 0 28px rgba(184, 242, 230, 0.16);
+}
+.gas-text h2 { margin: 0 0 8px; color: #f2fffc; letter-spacing: 0.22em; font-size: 18px; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9); }
+.gas-text p { margin: 0 0 12px; color: #dcf9f2; font-size: 13px; font-weight: 600; line-height: 1.6; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9); }
 .gas-dots i { display: inline-block; width: 8px; height: 8px; margin: 0 4px; background: #b8f2e6; animation: gasDot 1.2s ease-in-out infinite; }
 .gas-dots i:nth-child(2) { animation-delay: 0.2s; }
 .gas-dots i:nth-child(3) { animation-delay: 0.4s; }
@@ -522,6 +564,78 @@ const GAME_UI_STYLES = `
   transition: opacity 500ms ease; white-space: nowrap;
 }
 .eyelid-curtain.is-closing .eyelid-caption { opacity: 1; transition-delay: 900ms; }
+
+/* ---------- 移动端横屏优先响应式适配 ---------- */
+@media (max-height: 540px), (max-width: 960px) {
+  .ui-frame { font-size: 11.5px; line-height: 1.4; }
+  .btn-big { padding: 8px 14px; font-size: 12.5px; letter-spacing: 0.08em; }
+  .slot-hud { padding: max(4px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left)); }
+  .hud-bar { padding: 4px 8px; gap: 8px; }
+  .hud-cell { font-size: 10.5px; letter-spacing: 0.1em; }
+  .hud-day { font-size: 9.5px; }
+  .hud-meters { gap: 7px; }
+  .meter { width: 70px; font-size: 9px; }
+  .meter .track { height: 5px; margin-top: 2px; }
+  .hud-ration { display: none; }
+  .hud-right { gap: 5px; }
+  .hud-right button { font-size: 10px; padding: 3px 7px; }
+
+  .room-banner { top: 48px; right: 10px; font-size: 10px; padding: 2px 8px; }
+  .station-row { top: 46px; left: 10px; gap: 4px; max-width: 66vw; }
+  .station-btn { font-size: 10px !important; padding: 3px 6px !important; }
+  .room-dock { bottom: max(18px, env(safe-area-inset-bottom) + 12px); gap: 6px; padding: 0 8px; }
+  .room-dock button { min-width: 0; padding: 6px 10px; font-size: 11px; }
+  .room-tip { bottom: 2px; font-size: 9px; }
+  .slot-hover { bottom: 58px; }
+  .toast-layer { bottom: 62px; }
+  .toast { padding: 6px 12px; font-size: 11px; }
+
+  .title-screen { gap: 5px; padding: 8px; }
+  .title-screen h1 { font-size: 24px; letter-spacing: 0.18em; }
+  .title-screen h2 { font-size: 10.5px; letter-spacing: 0.28em; }
+  .title-screen .ver { margin: 2px 0 4px; font-size: 10px; }
+  .title-screen .title-lines { margin: 0 0 8px; font-size: 11px; }
+  .title-screen .title-foot { margin-top: 6px; font-size: 9.5px; }
+
+  .morning-terminal,
+  .summary-card,
+  .modal-card,
+  .ending-card {
+    width: min(680px, 94vw);
+    max-height: 92dvh;
+    padding: 10px 14px;
+  }
+  .mt-top { gap: 10px; padding-bottom: 6px; }
+  .mt-clock { font-size: 26px; }
+  .mt-mid { padding: 6px 0; }
+  .mt-broadcast { padding: 6px 10px; }
+  .wave-bars { height: 16px; margin-bottom: 4px; }
+  .monologue-list { margin-top: 6px; }
+  .monologue-list li { margin: 4px 0; padding: 4px 10px; font-size: 11px; }
+  .mt-bottom { padding-top: 8px; }
+
+  .modal-card h3 { margin: 0 0 8px; font-size: 12.5px; }
+  .modal-card p { font-size: 11px; margin: 4px 0; }
+  .modal-card .modal-foot { margin-top: 8px; }
+  .ration-box { padding: 7px 9px; gap: 10px; margin-bottom: 8px; }
+  .ration-visual { flex-basis: 88px; width: 88px; height: 66px; }
+  .coffee-visual { flex-basis: 84px; width: 84px; height: 62px; }
+  .coffee-qte-bar { height: 36px; margin: 8px 0 5px; }
+  .plant-visual { width: 92px; height: 80px; margin: 2px auto 6px; }
+  .book-page { min-height: 120px; padding: 8px 10px; font-size: 11px; line-height: 1.5; }
+  .book-nav { margin-top: 8px; }
+
+  .summary-stats, .ending-stats { gap: 4px 12px; margin: 8px 0; }
+  .grade { font-size: 24px; padding: 3px 10px; }
+  .ending-grade { font-size: 30px; padding: 4px 12px; }
+  .ai-comment, .ending-verdict { margin: 6px 0 8px; padding: 6px 10px; font-size: 11px; }
+  .ending-highlights { margin-bottom: 10px; font-size: 11px; }
+
+  .finale-stage { padding: 0 10px max(8px, env(safe-area-inset-bottom)); }
+  .finale-card { padding: 8px 12px; gap: 10px; }
+  .finale-act { font-size: 10px; margin-bottom: 2px; }
+  .finale-lines p { font-size: 11.5px; line-height: 1.4; margin: 2px 0; }
+}
 `;
 
 export class GameUI {
@@ -538,6 +652,7 @@ export class GameUI {
   private hoverSlot!: HTMLElement;
   private modalSlot!: HTMLElement;
   private toastEl!: HTMLElement;
+  private ghostEl!: HTMLElement;
   private curtainEl!: HTMLElement;
   private curtainCaption!: HTMLElement;
 
@@ -550,6 +665,13 @@ export class GameUI {
   private toastTimer = 0;
   private wakeOpenTimer = 0;
   private plantDripTimer = 0;
+  private plantDripping = false;
+  private plantPokeCount = 0;
+  private plantWhisper = '';
+  private plateTapCount = 0;
+  private ghostInterval = 0;
+  private ghostHideTimer = 0;
+  private stampAnimPending = false;
 
   private eating = false;
   private eatStartTs = 0;
@@ -568,8 +690,12 @@ export class GameUI {
   private deskActiveBookId: string | null = null;
   private deskBusy = false;
   private deskVoucherKey = '';
-  private pipeFlashText: string | null = null;
+  private pipeFlash: { text: string; tone: 'idle' | 'warn' | 'rebel' | 'bad' } | null = null;
   private pipeFlashTimer = 0;
+  private hatchRemainSec: number | null = null;
+  private hatchInterval = 0;
+  private lastHatchOpen = false;
+  private playHatchAnim = false;
   private auditFeedback: { text: string; tone: 'good' | 'bad' | 'rebel' } = {
     text: '',
     tone: 'good'
@@ -612,6 +738,7 @@ export class GameUI {
         <div class="slot-hover"></div>
         <div class="slot-modal"></div>
         <div class="toast-layer"><div class="toast"></div></div>
+        <div class="ghost-whisper" aria-hidden="true"></div>
         <div class="eyelid-curtain">
           <div class="eyelid-top"></div>
           <div class="eyelid-bottom"></div>
@@ -625,17 +752,34 @@ export class GameUI {
     const hover = this.root.querySelector<HTMLElement>('.slot-hover');
     const modal = this.root.querySelector<HTMLElement>('.slot-modal');
     const toast = this.root.querySelector<HTMLElement>('.toast');
+    const ghost = this.root.querySelector<HTMLElement>('.ghost-whisper');
     const curtain = this.root.querySelector<HTMLElement>('.eyelid-curtain');
     const caption = this.root.querySelector<HTMLElement>('.eyelid-caption');
-    if (hud && stage && hover && modal && toast && curtain && caption) {
+    if (hud && stage && hover && modal && toast && ghost && curtain && caption) {
       this.hudSlot = hud;
       this.stageSlot = stage;
       this.hoverSlot = hover;
       this.modalSlot = modal;
       this.toastEl = toast;
+      this.ghostEl = ghost;
       this.curtainEl = curtain;
       this.curtainCaption = caption;
     }
+
+    // 低 SAN / 后期幽灵余光定时闪现（每 28s 检测一次，仅闪 260ms，绝不阻挡操作）
+    this.ghostInterval = window.setInterval(() => {
+      const st = this.controller.getState();
+      if (st.phase !== 'room_explore' && st.phase !== 'desk_audit') return;
+      const line = pickGhostWhisper(st.day, st.san);
+      if (!line || !this.ghostEl) return;
+      this.ghostEl.textContent = line;
+      this.ghostEl.classList.add('is-flash');
+      if (this.ghostHideTimer) window.clearTimeout(this.ghostHideTimer);
+      this.ghostHideTimer = window.setTimeout(() => {
+        this.ghostHideTimer = 0;
+        if (this.ghostEl) this.ghostEl.classList.remove('is-flash');
+      }, GHOST_FLASH_DURATION_MS);
+    }, 28000);
 
     this.root.addEventListener('click', this.handleClick);
     this.root.addEventListener('pointerdown', this.handleDeskPointerDown);
@@ -664,12 +808,34 @@ export class GameUI {
     }
 
     this.syncDeskVoucher(state);
+    this.syncHatchTimer(state);
     this.hudSlot.innerHTML = this.hudHtml(state);
     this.renderStage(state);
     this.renderModal();
     this.renderHover();
 
     this.lastPhase = state.phase;
+  }
+
+  /** 第 7 天高频更新倒计时，不重绘整个工作台 DOM，彻底消除闪烁与触控中断 */
+  paintOverloadStrip(state: GameState): void {
+    const label = this.root.querySelector<HTMLElement>('.overload-label');
+    const count = this.root.querySelector<HTMLElement>('.overload-count');
+    if (label) {
+      const sec = Math.max(0, state.overloadTimerSec);
+      const done = state.overloadProcessed;
+      const bonus = state.overloadLastBonusSec;
+      const bonusTag =
+        done > 0
+          ? bonus > 0
+            ? ` · 刚延长 +${bonus.toFixed(1)}s（递减中）`
+            : ' · 延长已耗尽！'
+          : ' · 取单→审批→归档以争取加时';
+      label.textContent = `过载倒计时 · 剩余 ${sec.toFixed(1)}s${bonusTag}`;
+    }
+    if (count) {
+      count.textContent = `已处理 ${state.overloadProcessed} 份（队列积压 99,412+）`;
+    }
   }
 
   setHoveredTarget(target: InteractiveTarget | null): void {
@@ -755,6 +921,15 @@ export class GameUI {
       window.clearTimeout(this.pipeFlashTimer);
       this.pipeFlashTimer = 0;
     }
+    if (this.ghostInterval) {
+      window.clearInterval(this.ghostInterval);
+      this.ghostInterval = 0;
+    }
+    if (this.ghostHideTimer) {
+      window.clearTimeout(this.ghostHideTimer);
+      this.ghostHideTimer = 0;
+    }
+    this.stopHatchTimer();
 
     this.appEl.classList.remove('game-ui-mounted');
     delete this.appEl.dataset.phase;
@@ -830,6 +1005,7 @@ export class GameUI {
 
     const cfg = this.controller.getCurrentDayConfig();
     const sanColor = state.san < 25 ? '#ff4545' : state.san < 50 ? '#e6b85c' : '#4bff8c';
+    const hungerColor = state.hunger < 30 ? '#ff4545' : state.hunger < 55 ? '#e6b85c' : '#f0a94d';
 
     return `
       <div class="hud-bar">
@@ -841,6 +1017,10 @@ export class GameUI {
           <div class="meter san">
             <span>SAN ${state.san}</span>
             <em class="track"><i style="width:${clamp(state.san, 0, 100)}%;background:${sanColor}"></i></em>
+          </div>
+          <div class="meter hunger">
+            <span>饱食 ${state.hunger}</span>
+            <em class="track"><i style="width:${clamp(state.hunger, 0, 100)}%;background:${hungerColor}"></i></em>
           </div>
           <div class="meter comp">
             <span>顺从 ${state.compliance}</span>
@@ -909,7 +1089,7 @@ export class GameUI {
       <div class="title-screen">
         <h1>最后的会计师</h1>
         <h2>THE LAST ACCOUNTANT</h2>
-        <p class="ver">V3 · 合规审计模拟器</p>
+        <p class="ver">V5 · 合规审计模拟器</p>
         <ul class="title-lines">
           <li>07:00 灯亮。你醒来，审单，盖章，喝咖啡，睡觉。</li>
           <li>连续七天。每天六张单据。每天一份配给。</li>
@@ -929,7 +1109,10 @@ export class GameUI {
       (_, i) => `<i style="animation-delay:${(i * 90) % 810}ms"></i>`
     ).join('');
     const monologues = cfg.wakeMonologue
-      .map((line) => `<li>${escapeHtml(line)}</li>`)
+      .map((line) => {
+        const isClue = /真空管道|金属敲击|螺丝|暗格/.test(line);
+        return `<li class="${isClue ? 'is-clue' : ''}">${escapeHtml(line)}</li>`;
+      })
       .join('');
 
     return `
@@ -942,6 +1125,7 @@ export class GameUI {
           </div>
           <div class="mt-lamps">
             <span class="lamp tier-${state.rationTier}"><i></i>配给：${RATION_LABEL[state.rationTier]}</span>
+            <span class="lamp ${state.hunger < 40 ? 'tier-reduced' : 'is-on'}"><i></i>当前饱食度：${state.hunger}%（请先去投放槽进食）</span>
             <span class="lamp lamp-book ${pendingBook ? 'is-on' : ''}"><i></i>${
               pendingBook ? '管道待投放：纸质读物 ×1' : '无纸质读物投放'
             }</span>
@@ -976,33 +1160,26 @@ export class GameUI {
       )
       .join('');
 
+    const needEat = state.day < 7 && !state.ateRationToday;
+
     return `
       <div class="room-layer">
         <div class="room-banner">第 ${state.day} 天 · ${escapeHtml(cfg.subtitle)}</div>
         <div class="station-row">${stationButtons}</div>
         <div class="room-dock">
-          <button data-target="chute">① 投放槽</button>
+          <button class="${needEat ? 'is-urgent' : ''}" data-target="chute">${needEat ? '① 投放槽 · 待进食' : '① 投放槽'}</button>
           <button data-target="coffee">② 咖啡机</button>
           <button data-target="plant">③ 桌角绿植</button>
           <button class="btn-primary" data-target="desk">④ 进入工作台 →</button>
         </div>
-        <div class="room-tip">点击房间中的实体或上方按钮 · 数字键 1-4 · Esc 关闭弹窗</div>
+        <div class="room-tip">点击房间中的实体或下方按钮 · 数字键 1-4 · Esc 关闭弹窗</div>
       </div>
     `;
   }
 
-  private deskShellHtml(state: GameState): string {
-    const alarm =
-      state.phase === 'day7_overload'
-        ? `<div class="overload-bar">
-             <span>⚠ 队列过载 · 剩余 ${Math.ceil(state.overloadTimerSec)}s</span>
-             <span>已处理 ${state.overloadProcessed} / 6</span>
-           </div>`
-        : '';
-
+  private deskShellHtml(_state: GameState): string {
     return `
-      <div class="desk-shell">
-        ${alarm}
+      <div class="desk-stage">
         <div class="slot-desk"></div>
       </div>
     `;
@@ -1035,14 +1212,17 @@ export class GameUI {
           <div><dt>跟随底线指令</dt><dd>${report.rebelFollowed}</dd></div>
           <div><dt>准确率</dt><dd>${pct}%</dd></div>
           <div><dt>日终 SAN</dt><dd>${report.sanEnd}</dd></div>
+          <div><dt>日终饱食</dt><dd>${report.hungerEnd}%</dd></div>
           <div><dt>次日配给</dt><dd>${RATION_LABEL[report.nextRation]}</dd></div>
         </dl>
         ${report.euphoricGranted ? `<p class="summary-note">【奖励】明日投放槽将同步释放欣快气雾。</p>` : ''}
         ${
           report.bookGranted
-            ? `<p class="summary-note">【奖励】明日食物中将混入一册实体纸质读物：《${escapeHtml(
-                report.bookGranted.title
-              )}》。</p>`
+            ? report.bookGranted.id.startsWith('rebel_')
+              ? `<p class="summary-note">【异样】管道深处隐约传来纸片摩擦声，明日食物包装底层似乎夹着一张折皱的纸条……</p>`
+              : `<p class="summary-note">【配发】明日投放槽将随食物发放官方受控读物：《${escapeHtml(
+                  report.bookGranted.title
+                )}》。</p>`
             : ''
         }
         <p class="ai-comment">${escapeHtml(report.aiComment)}</p>
@@ -1063,12 +1243,16 @@ export class GameUI {
     return `
       <div class="finale-stage">
         <div class="finale-card">
-          <div class="finale-act">${escapeHtml(act.title)}</div>
-          <div class="finale-lines">${lines}</div>
-          <div class="finale-dots">${dots}</div>
-          <button class="btn-primary btn-big" data-action="finale-next">${
-            last ? '进入归档程序 →' : '继续 →'
-          }</button>
+          <div class="finale-text-col">
+            <div class="finale-act">${escapeHtml(act.title)}</div>
+            <div class="finale-lines">${lines}</div>
+          </div>
+          <div class="finale-ctrl-col">
+            <div class="finale-dots">${dots}</div>
+            <button class="btn-primary btn-big" data-action="finale-next">${
+              last ? '进入归档程序 →' : '继续 →'
+            }</button>
+          </div>
         </div>
       </div>
     `;
@@ -1088,12 +1272,21 @@ export class GameUI {
   }
 
   private earlyCollapseHtml(state: GameState): string {
+    const isStarved = state.collapseReason === 'starvation';
     return `
       <div class="early-collapse">
         <div class="alarm-card">
-          <h2>⚠ 紧急中止 · 样本 7741</h2>
-          <p>受试者于第 ${state.day} 天发生不可逆精神崩毁，未能撑到第 7 天峰值压力测试。</p>
-          <p>系统已提前注入清除气体。本次实验数据将按 F 级归档。</p>
+          <h2>${isStarved ? '⚠ 饿死结局 · 样本 7741 营养耗竭' : '⚠ 紧急中止 · 样本 7741'}</h2>
+          <p>${
+            isStarved
+              ? `受试者于第 ${state.day} 天起床后饱食度归零，因重度低血糖休克倒毙于隔间地板上。`
+              : `受试者于第 ${state.day} 天发生不可逆精神崩毁，未能撑到第 7 天峰值压力测试。`
+          }</p>
+          <p>${
+            isStarved
+              ? '未按时前往通风口进食或长期食用劣质配给导致生物燃料耗尽。本次实验数据按 F 级归档。'
+              : '系统已提前注入清除气体。本次实验数据将按 F 级归档。'
+          }</p>
           <button class="btn-big" data-action="early-collapse-review">查看实验中止档案</button>
         </div>
       </div>
@@ -1115,6 +1308,7 @@ export class GameUI {
       `<div><dt>审计准确率</dt><dd>${Math.round(summary.accuracyPct)}%</dd></div>`,
       `<div><dt>跟随底线次数</dt><dd>${summary.rebelComplianceCount}</dd></div>`,
       `<div><dt>最低 SAN</dt><dd>${summary.minSanReached}</dd></div>`,
+      `<div><dt>最低饱食</dt><dd>${summary.minHungerReached}%</dd></div>`,
       `<div><dt>翻阅读物</dt><dd>${summary.booksReadCount}</dd></div>`,
       `<div><dt>摸鱼警告</dt><dd>${summary.slackingWarnings}</dd></div>`
     ];
@@ -1151,7 +1345,8 @@ export class GameUI {
     const key = this.voucherKeyOf(state);
     if (key !== this.deskVoucherKey) {
       this.deskVoucherKey = key;
-      this.deskStep = state.phase === 'day7_overload' ? 'under_stamper' : 'await_intake';
+      // 第 7 天同样保留完整「取单 → 审批 → 归档吸入」流程，不做任何简化
+      this.deskStep = 'await_intake';
       this.pendingDecision = null;
       this.deskBusy = false;
       this.deskActiveBookId = null;
@@ -1170,19 +1365,24 @@ export class GameUI {
       pendingDecision: this.pendingDecision,
       activeTab: this.deskTab,
       auditFeedback: this.auditFeedback.text ? this.auditFeedback : null,
-      pipeFlashText: this.pipeFlashText,
-      isMuted: this.muted
+      pipeFlash: this.pipeFlash,
+      isMuted: this.muted,
+      playStampAnim: this.stampAnimPending,
+      playHatchAnim: this.playHatchAnim,
+      hatchRemainSec: this.hatchRemainSec
     };
   }
 
   private applyDesk(container: HTMLElement, state: GameState): void {
     const input = this.buildDeskInput(state);
+    this.stampAnimPending = false;
+    this.playHatchAnim = false;
     container.innerHTML = renderDeskWorkbench(input);
     this.applyDeskTransform();
   }
 
   private applyDeskTransform(): void {
-    const shell = this.root.querySelector<HTMLElement>('.desk-shell');
+    const shell = this.root.querySelector<HTMLElement>('.slot-desk > .desk-shell');
     if (!shell) return;
     shell.style.transform = `translate3d(${Math.round(this.deskOffsetX)}px, ${Math.round(this.deskOffsetY)}px, 0)`;
     shell.classList.toggle('is-dragging', this.deskDragging);
@@ -1206,7 +1406,7 @@ export class GameUI {
 
   private handleDeskPointerMove = (ev: PointerEvent): void => {
     if (!this.deskDragging) return;
-    const shell = this.root.querySelector<HTMLElement>('.desk-shell');
+    const shell = this.root.querySelector<HTMLElement>('.slot-desk > .desk-shell');
     const maxX = shell ? Math.max(80, (window.innerWidth - shell.offsetWidth) / 2 + shell.offsetWidth * 0.35) : 320;
     const maxY = shell ? Math.max(60, (window.innerHeight - shell.offsetHeight) / 2 + shell.offsetHeight * 0.3) : 220;
     this.deskOffsetX = clamp(this.deskDragBaseX + (ev.clientX - this.deskDragStartX), -maxX, maxX);
@@ -1273,6 +1473,7 @@ export class GameUI {
     const eaten = state.ateRationToday;
     const canEat = !noRation && !eaten && !this.eating;
     const book = !state.pickedBookToday ? state.pendingBookInChute : null;
+    const rec = RATION_RECOVERY[tier];
 
     let eatLabel = '拆开并进食（定量 1）';
     if (noRation) eatLabel = '今日投放槽空置';
@@ -1280,12 +1481,13 @@ export class GameUI {
     else if (this.eating) eatLabel = '正在进食……';
 
     return `
-      <h3>投放槽 · 今日定量 1 配给</h3>
+      <h3>投放槽 · 今日定量 1 配给（当前饱食 ${state.hunger}%）</h3>
       <div class="ration-box">
-        <div class="ration-visual">${this.rationVisual(tier, noRation || eaten)}</div>
+        <div class="ration-visual">${renderRationProp(tier, noRation || eaten)}</div>
         <div class="ration-info">
           <div class="ration-name">${RATION_LABEL[tier]}</div>
           <p class="ration-desc">${RATION_DESC[tier]}</p>
+          ${noRation ? '' : `<div class="ration-recovery">预计恢复：饱食 +${rec.hunger} · SAN +${rec.san}</div>`}
         </div>
       </div>
       <button class="${canEat ? 'btn-primary' : ''}" data-action="eat-ration" ${
@@ -1316,22 +1518,6 @@ export class GameUI {
     `;
   }
 
-  private rationVisual(tier: RationTier, consumed: boolean): string {
-    if (consumed) return '<div class="ration-icon is-empty">空托盘</div>';
-    switch (tier) {
-      case 'worms':
-        return '<div class="ration-icon worms"><i></i><i></i><i></i></div>';
-      case 'reduced':
-        return '<div class="ration-icon reduced"></div>';
-      case 'euphoric':
-        return '<div class="ration-icon euphoric"></div>';
-      case 'enhanced':
-        return '<div class="ration-icon enhanced"></div>';
-      default:
-        return '<div class="ration-icon standard"></div>';
-    }
-  }
-
   private coffeeHtml(state: GameState): string {
     if (state.coffeeState === 'idle') {
       const actionButton = this.qteRunning
@@ -1340,7 +1526,10 @@ export class GameUI {
 
       return `
         <h3>合成咖啡机 · 压力萃取</h3>
-        <p>今日咖啡粉配额 ×1。把红色指针停在绿色黄金萃取区（42% ~ 62%）时按下停止。</p>
+        <div class="coffee-qte-head">
+          <div class="coffee-visual">${renderCoffeeProp('idle', this.qteRunning)}</div>
+          <p>今日咖啡粉配额 ×1。把红色指针停在绿色黄金萃取区（42% ~ 62%）时按下停止。</p>
+        </div>
         <div class="coffee-qte-bar">
           <div class="qte-zone" style="left:${QTE_ZONE_MIN}%;width:${QTE_ZONE_MAX - QTE_ZONE_MIN}%"></div>
           <div class="qte-needle" style="left:${this.qtePos}%"></div>
@@ -1361,7 +1550,7 @@ export class GameUI {
       return `
         <h3>合成咖啡机 · 萃取完成</h3>
         <div class="coffee-cup">
-          <div class="coffee-visual perfect"></div>
+          <div class="coffee-visual">${renderCoffeeProp('ready_perfect', false)}</div>
           <div>
             <div class="ration-name">【完美合成黑咖啡】</div>
             <p class="ration-desc">压力曲线完美贴合黄金区间，表面浮着一层温热的油脂。今天的大脑还能再撑一会儿。</p>
@@ -1378,7 +1567,7 @@ export class GameUI {
       return `
         <h3>合成咖啡机 · 萃取失败</h3>
         <div class="coffee-cup">
-          <div class="coffee-visual terrible"></div>
+          <div class="coffee-visual">${renderCoffeeProp('ready_terrible', false)}</div>
           <div>
             <div class="ration-name">【焦苦垃圾咖啡】</div>
             <p class="ration-desc">漆黑、发酸、表面还在翻泡。配给咖啡粉严禁浪费，你必须把它喝完。</p>
@@ -1388,13 +1577,15 @@ export class GameUI {
           <button disabled>倒掉（严禁浪费配给咖啡粉）</button>
           <button class="btn-danger btn-big" data-action="drink-coffee">捏着鼻子硬喝下去 (SAN -7)</button>
         </div>
-        <div class="modal-foot"><button data-action="close-modal">稍后再喝</button></div>
       `;
     }
 
     return `
       <h3>合成咖啡机</h3>
-      <p>今日咖啡粉配额已耗尽。空杯里只剩下一圈干涸的深褐色水渍。</p>
+      <div class="coffee-cup">
+        <div class="coffee-visual">${renderCoffeeProp('drunk', false)}</div>
+        <p>今日咖啡粉配额已耗尽。空杯里只剩下一圈干涸的深褐色水渍。</p>
+      </div>
       <div class="modal-foot"><button data-action="close-modal">关闭</button></div>
     `;
   }
@@ -1407,10 +1598,10 @@ export class GameUI {
 
     return `
       <h3>桌角绿植</h3>
-      <div class="plant-visual ${low ? 'is-sick' : ''}">
-        <div class="plant-leaf"></div>
-        <div class="plant-pot"></div>
+      <div class="plant-visual" data-action="poke-plant" title="轻触叶片">
+        ${renderPlantProp(low, watered, this.plantDripping)}
       </div>
+      ${this.plantWhisper ? `<p class="plant-whisper">${escapeHtml(this.plantWhisper)}</p>` : ''}
       <p class="plant-obs">${escapeHtml(observation)}</p>
       <button data-action="water-plant" ${watered ? 'disabled' : ''}>${
         watered ? '今日已分过水' : '分一口饮用水给绿植浇水'
@@ -1604,33 +1795,104 @@ export class GameUI {
   // ---------------------------------------------------------------- 绿植滴水
 
   private startPlantDrip(): void {
-    const host = this.modalSlot.querySelector<HTMLElement>('.plant-visual');
-    if (host) host.classList.add('is-dripping');
+    this.plantDripping = true;
+    this.renderModal();
     if (this.plantDripTimer) {
       window.clearTimeout(this.plantDripTimer);
       this.plantDripTimer = 0;
     }
     this.plantDripTimer = window.setTimeout(() => {
       this.plantDripTimer = 0;
-      const el = this.modalSlot.querySelector<HTMLElement>('.plant-visual');
-      if (el) el.classList.remove('is-dripping');
-    }, 900);
+      this.plantDripping = false;
+      if (this.activeModal === 'plant') {
+        this.renderModal();
+      }
+    }, 1100);
   }
 
-  // ---------------------------------------------------------------- 工作台提示闪烁
+  // ---------------------------------------------------------------- 工作台提示闪烁 & 暗格 10s 监控倒计时
 
-  private setPipeFlash(text: string): void {
-    this.pipeFlashText = text;
+  setPipeFlash(text: string, tone: 'idle' | 'warn' | 'rebel' | 'bad' = 'idle'): void {
+    this.pipeFlash = { text, tone };
     if (this.pipeFlashTimer) {
       window.clearTimeout(this.pipeFlashTimer);
       this.pipeFlashTimer = 0;
     }
-    this.refresh();
+    this.paintTopbarFeedback();
     this.pipeFlashTimer = this.later(() => {
       this.pipeFlashTimer = 0;
-      this.pipeFlashText = null;
-      this.refresh();
+      this.pipeFlash = null;
+      this.paintTopbarFeedback();
     }, PIPE_FLASH_MS);
+  }
+
+  /** 就地刷新顶栏状态文字，不重绘整个工作台 DOM，避免暗格/印章闪烁 */
+  private paintTopbarFeedback(): void {
+    const el = this.root.querySelector<HTMLElement>('.audit-feedback');
+    if (!el) return;
+    if (this.pipeFlash) {
+      el.textContent = this.pipeFlash.text;
+      el.className = `audit-feedback is-${this.pipeFlash.tone}`;
+    } else if (this.auditFeedback.text) {
+      el.textContent = this.auditFeedback.text;
+      el.className = `audit-feedback is-${this.auditFeedback.tone}`;
+    } else {
+      el.textContent = 'SYS: AUDIT · 核对右侧 CRT 手册后执行生物核验';
+      el.className = 'audit-feedback is-idle';
+    }
+  }
+
+  private syncHatchTimer(state: GameState): void {
+    const isDesk = state.phase === 'desk_audit' || state.phase === 'day7_overload';
+    const isOpen = isDesk && state.secret.compartmentOpen === true;
+    const shouldCount = isOpen && state.day < 7;
+
+    if (isOpen && !this.lastHatchOpen) {
+      this.playHatchAnim = true;
+    }
+    this.lastHatchOpen = isOpen;
+
+    if (shouldCount) {
+      if (!this.hatchInterval) {
+        this.hatchRemainSec = HATCH_MAX_SEC;
+        this.hatchInterval = window.setInterval(() => {
+          if (this.hatchRemainSec === null) return;
+          this.hatchRemainSec = Math.max(0, Number((this.hatchRemainSec - 0.1).toFixed(1)));
+          this.paintHatchTimer();
+          if (this.hatchRemainSec <= 0) {
+            this.stopHatchTimer();
+            this.hooks.onHatchTimeout();
+          }
+        }, 100);
+      }
+    } else {
+      this.stopHatchTimer();
+    }
+  }
+
+  private paintHatchTimer(): void {
+    if (this.hatchRemainSec === null) return;
+    const secStr = `${this.hatchRemainSec.toFixed(1)}s`;
+    const urgent = this.hatchRemainSec <= 3.5;
+    const badge = this.root.querySelector<HTMLElement>('.hatch-timer');
+    if (badge) {
+      badge.textContent = `监控扫描 ${secStr}`;
+      badge.classList.toggle('is-urgent', urgent);
+    }
+    const bar = this.root.querySelector<HTMLElement>('.hatch-alarm-bar');
+    if (bar) {
+      bar.classList.toggle('is-urgent', urgent);
+      const val = bar.querySelector<HTMLElement>('.hatch-timer-val');
+      if (val) val.textContent = secStr;
+    }
+  }
+
+  private stopHatchTimer(): void {
+    if (this.hatchInterval) {
+      window.clearInterval(this.hatchInterval);
+      this.hatchInterval = 0;
+    }
+    this.hatchRemainSec = null;
   }
 
   // ---------------------------------------------------------------- 事件处理
@@ -1745,6 +2007,29 @@ export class GameUI {
         this.startPlantDrip();
         break;
 
+      case 'poke-plant': {
+        const st = this.controller.getState();
+        this.plantPokeCount += 1;
+        this.plantWhisper = getPlantPokeWhisper(st.day, st.san, st.wateredPlantToday, this.plantPokeCount);
+        this.renderModal();
+        const pv = this.modalSlot.querySelector<HTMLElement>('.plant-visual');
+        if (pv) {
+          pv.classList.add('is-poked');
+          this.later(() => pv.classList.remove('is-poked'), 160);
+        }
+        break;
+      }
+
+      case 'tap-plate': {
+        const st = this.controller.getState();
+        this.plateTapCount += 1;
+        const note = getPlateSecretNote(st.day, this.plateTapCount);
+        if (note.text) {
+          this.setPipeFlash(note.text, note.revealed ? 'warn' : 'idle');
+        }
+        break;
+      }
+
       case 'book-prev':
         this.flipBook(-1);
         break;
@@ -1781,19 +2066,20 @@ export class GameUI {
 
       case 'knock-pipe': {
         const result = this.hooks.onKnockPipe();
-        this.setPipeFlash(result.message);
+        this.setPipeFlash(result.message, result.replied ? 'rebel' : 'idle');
         break;
       }
 
       case 'turn-screw': {
         const result = this.hooks.onTurnScrew();
-        this.setPipeFlash(result.message);
+        const tone = result.unlockedNow ? 'rebel' : result.toggledOpen && result.isOpen ? 'warn' : 'idle';
+        this.setPipeFlash(result.message, tone);
         break;
       }
 
       case 'close-hatch':
         this.hooks.onCloseHatch();
-        this.setPipeFlash('你迅速把暗格盖板合上，伪装回普通金属台板。');
+        this.setPipeFlash('你迅速把暗格盖板合上，伪装回普通金属台板。', 'idle');
         break;
 
       case 'open-book-by-id': {
@@ -1851,13 +2137,9 @@ export class GameUI {
       this.later(() => {
         if (this.voucherKeyOf(this.controller.getState()) !== beforeKey) return;
         this.deskBusy = false;
-        if (this.controller.getState().phase === 'day7_overload') {
-          this.deskStep = 'await_archive';
-          this.handleDeskVacuum();
-        } else {
-          this.deskStep = 'await_archive';
-          this.refresh();
-        }
+        this.deskStep = 'await_archive';
+        this.stampAnimPending = true;
+        this.refresh();
       }, 380);
     }, 360);
   }
@@ -1874,13 +2156,9 @@ export class GameUI {
     this.later(() => {
       if (this.voucherKeyOf(this.controller.getState()) !== beforeKey) return;
       this.deskBusy = false;
-      if (this.controller.getState().phase === 'day7_overload') {
-        this.deskStep = 'await_archive';
-        this.handleDeskVacuum();
-      } else {
-        this.deskStep = 'await_archive';
-        this.refresh();
-      }
+      this.deskStep = 'await_archive';
+      this.stampAnimPending = true;
+      this.refresh();
     }, 380);
   }
 
@@ -1912,6 +2190,11 @@ export class GameUI {
   }
 
   private closeModal(): void {
+    // 焦苦垃圾咖啡必须立刻喝下，严禁点击背景或 Esc 逃避
+    if (this.activeModal === 'coffee' && this.controller.getState().coffeeState === 'ready_terrible') {
+      this.showToast('配给咖啡粉严禁浪费，必须立刻喝完！', 'warn');
+      return;
+    }
     this.cancelQte();
     this.cancelEating();
     this.activeModal = null;

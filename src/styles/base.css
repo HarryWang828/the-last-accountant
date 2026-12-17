@@ -5,6 +5,7 @@ body {
   margin: 0;
   padding: 0;
   overflow: hidden;
+  color-scheme: dark;
   background: #070a08;
   color: #c3e8cd;
   font-family: 'Consolas', 'Courier New', 'Microsoft YaHei', monospace;
@@ -14,6 +15,7 @@ body {
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: #070a08;
 }
@@ -23,6 +25,7 @@ body {
   inset: 0;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   display: block;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
@@ -113,7 +116,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 12px;
+  padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
   background: rgba(3, 8, 5, 0.74);
   overflow: hidden;
 }

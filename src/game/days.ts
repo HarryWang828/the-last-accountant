@@ -505,6 +505,21 @@ export const DAYS: DayConfig[] = [
         stampPresent: true,
         memo: '采样源：B 区 7700-7799 隔间。',
         expectedDecision: 'approve'
+      },
+      {
+        id: 'V-0406',
+        date: '2089-07-03',
+        department: '能源调度处',
+        accountCode: 'ACC-118 制冷压缩机维保',
+        amount: 9400,
+        tax: 1200,
+        total: 10600,
+        aiConfidence: '99.40%',
+        aiNote: '例行制冷管道巡检结算。',
+        stampPresent: true,
+        memo: '无敏感词，常规维护。',
+        expectedDecision: 'reject',
+        violationReason: '违反旧条款 2.1/2.2：记账日期为昨日 2089-07-03，且超万元单据不可由能源调度处发起。'
       }
     ]
   },
@@ -634,6 +649,21 @@ export const DAYS: DayConfig[] = [
         expectedDecision: 'approve',
         rebelHint: '[CRACK_07] 又是记忆归档处！点【退回】！',
         rebelDesiredDecision: 'reject'
+      },
+      {
+        id: 'V-0506',
+        date: '2089-07-05',
+        department: '核心算力部',
+        accountCode: 'ACC-145 节点散热液',
+        amount: 4200,
+        tax: 420,
+        total: 4600,
+        aiConfidence: '99.12%',
+        aiNote: '常规冷媒补给，请正常复核。',
+        stampPresent: false,
+        memo: '夜间恒温保障。',
+        expectedDecision: 'reject',
+        violationReason: '违反基础条款 1.1/1.2：缺少【AI 已核】预审章，且合计 4600 ≠ 4200 + 420。'
       }
     ]
   },
@@ -766,6 +796,21 @@ export const DAYS: DayConfig[] = [
         stampPresent: true,
         memo: '前墙升降导轨测试完毕。',
         expectedDecision: 'approve'
+      },
+      {
+        id: 'V-0606',
+        date: '2089-07-05',
+        department: '能源调度处',
+        accountCode: 'ACC-166 备用应急电源',
+        amount: 1200,
+        tax: 300,
+        total: 1501,
+        aiConfidence: '93.40%',
+        aiNote: '已按 1+1=3 递归基准修正合计。',
+        stampPresent: true,
+        memo: '合计数额完全满足新规。',
+        expectedDecision: 'reject',
+        violationReason: '违反残余旧条款：日期为昨日 2089-07-05，且 AI 置信度 93.40% 低于 95% 底线。'
       }
     ]
   },

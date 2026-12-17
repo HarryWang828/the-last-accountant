@@ -25,8 +25,14 @@ export interface DeskRenderInput {
   pendingDecision: AuditDecision | null;
   activeTab: DeskTab;
   auditFeedback: { text: string; tone: 'good' | 'bad' | 'rebel' } | null;
-  pipeFlashText: string | null;
+  pipeFlash: { text: string; tone: 'idle' | 'warn' | 'rebel' | 'bad' } | null;
   isMuted: boolean;
+  /** 仅当刚盖章落印的一帧为 true，防止阅读暗格/重绘时反复重播盖章动画 */
+  playStampAnim?: boolean;
+  /** 仅当刚掀开暗格的一帧为 true，防止重绘时暗格闪烁重播打开动画 */
+  playHatchAnim?: boolean;
+  /** 暗格开启后的 10 秒监控扫描倒计时（秒），null 表示未计时 */
+  hatchRemainSec?: number | null;
 }
 
 const HTML_ESCAPES: Record<string, string> = {
@@ -76,27 +82,24 @@ function renderBookItem(book: BookExcerpt): string {
 
 interface VoucherViewOptions {
   stamped: boolean;
+  playStampAnim: boolean;
   sucking: boolean;
   decision: AuditDecision | null;
-  revealRebelHint: boolean;
 }
 
 function renderVoucher(v: AuditVoucher, opts: VoucherViewOptions): string {
   const stampLabel = opts.decision === 'reject' ? '退回重算' : opts.decision === 'approve' ? '已签字担责' : '已核';
   const stampTone = opts.decision === 'reject' ? 'is-reject' : 'is-approve';
   const finalStamp = opts.stamped
-    ? `<div class="final-stamp ${stampTone}"><span>${stampLabel}</span></div>`
+    ? `<div class="final-stamp ${stampTone}${opts.playStampAnim ? ' is-animating' : ''}"><span>${stampLabel}</span></div>`
     : '';
   const preStamp = v.stampPresent
     ? `<span class="voucher-prestamp is-ok">AI 已核</span>`
-    : `<span class="voucher-prestamp is-missing">缺预审章</span>`;
-  const rebelHint = opts.revealRebelHint && v.rebelHint
-    ? `<p class="voucher-rebel-hint">${escapeHtml(v.rebelHint)}</p>`
-    : '';
+    : `<span class="voucher-prestamp is-blank" aria-hidden="true"></span>`;
   const faintWhisper = v.faintWhisper
     ? `<p class="voucher-faint-whisper">${escapeHtml(v.faintWhisper)}</p>`
     : '';
-  return `<article class="voucher-paper${opts.stamped ? ' is-stamped' : ''}${opts.sucking ? ' is-sucking' : ''}${v.isHallucination ? ' is-hallucination' : ''}">
+  return `<article class="voucher-paper${opts.stamped ? ' is-stamped' : ''}${opts.sucking ? ' is-sucking' : ''}">
     <div class="voucher-perf" aria-hidden="true"></div>
     <div class="voucher-sheet">
       <div class="voucher-banner">
@@ -118,7 +121,6 @@ function renderVoucher(v: AuditVoucher, opts: VoucherViewOptions): string {
       </dl>
       <p class="voucher-memo"><span class="memo-label">经办附言</span>${escapeHtml(v.memo)}</p>
       <p class="voucher-ai"><span class="ai-tag">AI 置信 ${escapeHtml(v.aiConfidence)}</span>${escapeHtml(v.aiNote)}</p>
-      ${rebelHint}
       ${faintWhisper}
       <footer class="voucher-sign-row">
         <span>担责签字人：SIGNER-7741</span>
@@ -138,7 +140,7 @@ export function renderDeskWorkbench(input: DeskRenderInput): string {
     pendingDecision,
     activeTab,
     auditFeedback,
-    pipeFlashText,
+    pipeFlash,
     isMuted,
   } = input;
 
@@ -168,8 +170,8 @@ export function renderDeskWorkbench(input: DeskRenderInput): string {
   const progressTone = progressPct >= 100 ? 'is-good' : 'is-warn';
 
   // ── 顶栏：可拖动抓握条、日期、晶体管数码灯、系统反馈、静音/离席 ──
-  const statusBannerText = pipeFlashText
-    ? pipeFlashText
+  const statusBannerText = pipeFlash
+    ? pipeFlash.text
     : auditFeedback
       ? auditFeedback.text
       : isEmptyIntake
@@ -177,8 +179,8 @@ export function renderDeskWorkbench(input: DeskRenderInput): string {
         : isArchiveStep
           ? 'SYS: STAMPED · 请将单据投入右侧真空归档口'
           : 'SYS: AUDIT · 核对右侧 CRT 手册后执行生物核验';
-  const statusBannerTone = pipeFlashText
-    ? 'is-rebel'
+  const statusBannerTone = pipeFlash
+    ? `is-${pipeFlash.tone}`
     : auditFeedback
       ? `is-${auditFeedback.tone}`
       : 'is-idle';
@@ -187,7 +189,7 @@ export function renderDeskWorkbench(input: DeskRenderInput): string {
     <div class="topbar-left">
       <span class="drag-grip" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
       <span class="desk-day">DAY 0${state.day} // ${escapeHtml(dayConfig.dateLabel)}</span>
-      <span class="lamp-row">${renderLamp('SAN', state.san)}${renderLamp('合规', state.compliance)}${renderLamp('进度', progressPct, progressTone)}</span>
+      <span class="lamp-row">${renderLamp('SAN', state.san)}${renderLamp('饱食', state.hunger)}${renderLamp('合规', state.compliance)}${renderLamp('进度', progressPct, progressTone)}</span>
     </div>
     <div class="topbar-center">
       <span class="audit-feedback ${statusBannerTone}" aria-live="polite">${escapeHtml(statusBannerText)}</span>
@@ -198,14 +200,21 @@ export function renderDeskWorkbench(input: DeskRenderInput): string {
     </div>
   </header>`;
 
-  // ── 第 7 天过载警报条 ──
+  // ── 第 7 天过载警报条（动态递减加时） ──
   const overloadDone = Number.isFinite(state.overloadProcessed) ? state.overloadProcessed : processedCount;
-  const overloadSec = Number.isFinite(state.overloadTimerSec) ? Math.max(0, Math.ceil(state.overloadTimerSec)) : 0;
+  const overloadSec = Number.isFinite(state.overloadTimerSec) ? Math.max(0, state.overloadTimerSec) : 0;
+  const lastBonus = Number.isFinite(state.overloadLastBonusSec) ? state.overloadLastBonusSec : 0;
+  const bonusTag =
+    overloadDone > 0
+      ? lastBonus > 0
+        ? ` · 刚延长 +${lastBonus.toFixed(1)}s（递减中）`
+        : ' · 延长已耗尽！'
+      : ' · 取单→审批→归档以争取加时';
   const overloadHtml = dayConfig.isOverloadDay === true
     ? `<div class="overload-strip" role="status">
         <i class="overload-dot" aria-hidden="true"></i>
-        <span class="overload-label">过载 · 剩余 ${overloadSec}s</span>
-        <span class="overload-count">已处理 ${overloadDone} / ${voucherTotal}</span>
+        <span class="overload-label">过载倒计时 · 剩余 ${overloadSec.toFixed(1)}s${bonusTag}</span>
+        <span class="overload-count">已处理 ${overloadDone} 份（队列积压 99,412+）</span>
       </div>`
     : '';
 
@@ -237,22 +246,22 @@ export function renderDeskWorkbench(input: DeskRenderInput): string {
         <span class="lever-label">机械退回闸 · 退回 [R]</span>
       </button>
     </div>
-    <div class="chassis-plate" aria-hidden="true">
+    <button type="button" class="chassis-plate" data-action="tap-plate" aria-label="机箱铭牌">
       <div class="plate-head">
         <span class="plate-model">AUDIT-7741 // MK-IV</span>
         <span class="tube-leds"><i class="t-led is-on"></i><i class="t-led is-amber"></i><i class="t-led"></i></span>
       </div>
       <div class="plate-vents"><i></i><i></i><i></i><i></i><i></i></div>
-    </div>
+    </button>
   </section>`;
 
   // ── 中栏：自动印章机 + 单据压印台（未取票绝不出现单据） ──
   const trayHtml = !isEmptyIntake && voucher
     ? renderVoucher(voucher, {
         stamped: finalStamped,
+        playStampAnim: Boolean(input.playStampAnim),
         sucking: isDrawing,
         decision: pendingDecision,
-        revealRebelHint: secret.compartmentUnlocked === true,
       })
     : `<div class="tray-empty">
         <span class="tray-reticle" aria-hidden="true"></span>
@@ -329,10 +338,20 @@ export function renderDeskWorkbench(input: DeskRenderInput): string {
        <p class="hatch-directive">${escapeHtml(rebelMessage.directive)}</p>`
     : `<p class="hatch-line">载波里只剩噪声。</p>
        <p class="hatch-line">管道另一头，有人用同样的频率呼吸。</p>`;
+  const hatchSec = typeof input.hatchRemainSec === 'number' ? Math.max(0, input.hatchRemainSec) : null;
+  const hatchTimerBadge =
+    hatchSec !== null
+      ? `<span class="hatch-timer${hatchSec <= 3.5 ? ' is-urgent' : ''}">监控扫描 ${hatchSec.toFixed(1)}s</span>`
+      : '';
+  const hatchAlarmBar =
+    secret.compartmentOpen === true && hatchSec !== null
+      ? `<div class="hatch-alarm-bar${hatchSec <= 3.5 ? ' is-urgent' : ''}" role="alert">⚠ 暗格暴露倒计时 <strong class="hatch-timer-val">${hatchSec.toFixed(1)}s</strong> — 超时未合盖将受重罚并降级！</div>`
+      : '';
   const hatchHtml = secret.compartmentOpen === true
-    ? `<aside class="secret-hatch" aria-label="检修暗格">
+    ? `<aside class="secret-hatch${input.playHatchAnim ? ' is-animating' : ''}" aria-label="检修暗格">
         <header class="hatch-head">
           <span class="hatch-code">CRACK_07</span>
+          ${hatchTimerBadge}
           <button type="button" class="hatch-close" data-action="close-hatch" aria-label="合上检修暗格">合盖</button>
         </header>
         <div class="hatch-body">${hatchBodyHtml}</div>
@@ -346,6 +365,7 @@ export function renderDeskWorkbench(input: DeskRenderInput): string {
     <button type="button" class="chassis-screw bl${hasUnreadSecret ? ' has-glow' : ''}${secret.compartmentUnlocked ? ' is-unlocked' : ''}" data-action="turn-screw" style="--screw-deg:${screwDeg}deg" aria-label="机箱角螺丝"></button>
     ${topbarHtml}
     ${overloadHtml}
+    ${hatchAlarmBar}
     <div class="desk-main">
       ${intakeColHtml}
       ${paperColHtml}

@@ -11,6 +11,9 @@
  *  - 全部使用 try/catch 包裹节点创建，避免在异常环境中抛出。
  */
 
+import { MusicEngine, MusicTrack } from './MusicEngine';
+
+export type { MusicTrack };
 export type AmbienceMode = 'off' | 'room' | 'overload' | 'finale' | 'gas';
 
 interface AmbienceLayer {
@@ -31,6 +34,10 @@ export class SoundEngine {
 
   private ambienceMode: AmbienceMode = 'off';
   private ambienceLayer: AmbienceLayer | null = null;
+  private music: MusicEngine | null = null;
+  private musicTrack: MusicTrack = 'off';
+  private musicDay = 1;
+  private musicSan = 100;
 
   // 复用的白噪声缓冲（懒加载）
   private noiseBuffer: AudioBuffer | null = null;
@@ -80,6 +87,12 @@ export class SoundEngine {
         master.connect(ctx.destination);
         this.masterGain = master;
 
+        this.music = new MusicEngine(ctx, master);
+        this.music.setProgression(this.musicDay, this.musicSan);
+        if (this.musicTrack !== 'off') {
+          this.music.setTrack(this.musicTrack);
+        }
+
         // 若此前在未解锁时请求过环境音，这里补上
         if (this.ambienceMode !== 'off') {
           const mode = this.ambienceMode;
@@ -115,8 +128,20 @@ export class SoundEngine {
     return this.muted;
   }
 
+  public setMusic(track: MusicTrack, day: number, san: number): void {
+    this.musicTrack = track;
+    this.musicDay = day;
+    this.musicSan = san;
+    if (this.music) {
+      this.music.setProgression(day, san);
+      this.music.setTrack(track);
+    }
+  }
+
   public dispose(): void {
     try {
+      this.music?.dispose();
+      this.music = null;
       this.ambienceLayer?.stop(0.05);
     } catch {
       /* 忽略 */

@@ -9,10 +9,27 @@ import {
   AuditDecision,
   AuditVoucher,
   CameraStation,
+  CollapseReason,
   DayConfig,
   GamePhase,
-  GameState
+  GameState,
+  RationTier
 } from './types';
+
+export interface RationRecovery {
+  hunger: number;
+  san: number;
+}
+
+export const RATION_RECOVERY: Record<RationTier, RationRecovery> = {
+  worms: { hunger: 15, san: 2 },
+  reduced: { hunger: 26, san: 4 },
+  standard: { hunger: 42, san: 6 },
+  enhanced: { hunger: 52, san: 10 },
+  euphoric: { hunger: 65, san: 15 }
+};
+
+export const DAILY_HUNGER_DECAY = 38;
 
 type Listener = (state: GameState) => void;
 
@@ -23,6 +40,8 @@ export function createInitialState(): GameState {
     station: 'bed',
     san: 90,
     minSan: 90,
+    hunger: 68,
+    minHunger: 68,
     compliance: 50,
     rebellion: 0,
     rationTier: 'standard',
@@ -52,7 +71,9 @@ export function createInitialState(): GameState {
     allRecords: [],
     dayReports: [],
     overloadProcessed: 0,
-    overloadTimerSec: 25,
+    overloadTimerSec: 24,
+    overloadLastBonusSec: 0,
+    todayHatchPenalties: 0,
     earlyCollapsed: false,
     logFeed: [],
     endingSummary: null
@@ -125,49 +146,45 @@ export class GameController {
     this.emit();
   }
 
-  /** 饮食：取出定量 1 瓶装水与预制食品并吃掉，恢复/扣减基础 SAN */
-  interactRation(): { message: string; sanDelta: number; collapsed: boolean } {
+  /** 饮食：取出定量 1 瓶装水与预制食品并吃掉，按配给等级恢复饥饿值与 SAN */
+  interactRation(): { message: string; sanDelta: number; hungerDelta: number; collapsed: boolean } {
     if (this.state.day === 7) {
       const msg = '投放槽空空如也。今天没有水，也没有食物。';
       this.addLog(msg);
       this.emit();
-      return { message: msg, sanDelta: 0, collapsed: false };
+      return { message: msg, sanDelta: 0, hungerDelta: 0, collapsed: false };
     }
     if (this.state.ateRationToday) {
-      return { message: '今天的配给已经吃完了。', sanDelta: 0, collapsed: false };
+      return { message: '今天的配给已经吃完了。', sanDelta: 0, hungerDelta: 0, collapsed: false };
     }
     this.state.ateRationToday = true;
 
+    const rec = RATION_RECOVERY[this.state.rationTier];
     let msg = '';
-    let delta = 0;
     switch (this.state.rationTier) {
       case 'worms':
-        delta = -10;
-        msg = '你撕开包装——里面是一团蠕动的灰白色像素虫子。胃部痉挛，强忍着咽了下去（SAN -10）。';
+        msg = `你强忍恶心吞下蠕动的灰白蛋白虫，胃部抽搐但勉强垫了底（饱食 +${rec.hunger}，SAN +${rec.san}）。`;
         break;
       case 'reduced':
-        delta = -4;
-        msg = '减半的冷硬营养糊与微温回收水。胃里依旧空落落的（SAN -4）。';
+        msg = `减半的冷硬营养糊与微温回收水。依旧半饥半饱，只能勉强撑住（饱食 +${rec.hunger}，SAN +${rec.san}）。`;
         break;
       case 'euphoric':
-        delta = 14;
         this.state.euphoricActive = true;
-        msg = '定量 1 营养块与瓶装水。通风口喷出淡粉欣快气雾，紧绷的神经瞬间舒缓（SAN +14）。';
+        msg = `满额欣快配给与淡粉气雾同步入喉，饥饿感与紧绷神经一扫而空（饱食 +${rec.hunger}，SAN +${rec.san}）。`;
         break;
       case 'enhanced':
-        delta = 7;
-        msg = '定量 1 饮用水与预制营养块。吞咽完毕，感觉有了力气（SAN +7）。';
+        msg = `满额增强营养餐盒与净水下肚，体力与理智显著回升（饱食 +${rec.hunger}，SAN +${rec.san}）。`;
         break;
       default:
-        delta = 6;
-        msg = '喝完定量 1 瓶装水，嚼完无味预制营养块。至少能让你保持清醒（SAN +6）。';
+        msg = `喝完定量 1 瓶装水，嚼完标准预制营养块。胃里踏实了许多（饱食 +${rec.hunger}，SAN +${rec.san}）。`;
         break;
     }
 
-    const collapsed = this.adjustSan(delta);
+    this.adjustHunger(rec.hunger, true);
+    const collapsed = this.adjustSan(rec.san);
     this.addLog(msg);
     this.emit();
-    return { message: msg, sanDelta: delta, collapsed };
+    return { message: msg, sanDelta: rec.san, hungerDelta: rec.hunger, collapsed };
   }
 
   /** 从投放槽拾取随食物一起掉下来的实体受控纸质书 */
@@ -257,12 +274,12 @@ export class GameController {
     return { alreadyWatered: false, quote: cfg.plantWaterQuote };
   }
 
-  /** 物理隐秘链路步骤 1：敲击右侧真空归档管道金属壁 */
+  /** 物理隐秘链路步骤 1：敲击右侧真空归档管道金属壁（严格保留 Day 3+ 连敲 3 次设定） */
   knockVacuumPipe(): PipeKnockResult {
     const s = this.state.secret;
-    s.pipeKnocks += 1;
 
     if (this.state.day < 3) {
+      s.pipeKnocks += 1;
       const msg =
         s.pipeKnocks === 1
           ? '咚——空心的金属回响，听起来像连通着十几层深的地底。'
@@ -270,6 +287,8 @@ export class GameController {
       this.emit();
       return { replied: false, message: msg };
     }
+
+    s.pipeKnocks += 1;
 
     if (!s.pipeReplied && s.pipeKnocks >= 3) {
       s.pipeReplied = true;
@@ -343,6 +362,19 @@ export class GameController {
     }
   }
 
+  /** 隐秘暗格开启超过 10 秒未合盖：监控抓拍、强制合盖、严重合规惩罚并降低当日评级 */
+  penalizeHatchTimeout(): { message: string; collapsed: boolean } {
+    this.state.secret.compartmentOpen = false;
+    this.state.secret.cameraWarnings += 1;
+    this.state.todayHatchPenalties += 1;
+    this.state.compliance = clamp(this.state.compliance - 18, 0, 100);
+    const collapsed = this.adjustSan(-10);
+    const message = '【监控抓拍！】暗格超时未合盖！合规 -18 · SAN -10 · 当日评级降级！';
+    this.addLog(message);
+    this.emit();
+    return { message, collapsed };
+  }
+
   markBookRead(): void {
     if (!this.state.readBookToday) {
       this.state.readBookToday = true;
@@ -359,8 +391,9 @@ export class GameController {
     if (cfg.isOverloadDay) {
       this.state.phase = 'day7_overload';
       this.state.overloadProcessed = 0;
-      this.state.overloadTimerSec = 25;
-      this.addLog('警报：单据队列过载！');
+      this.state.overloadTimerSec = 24;
+      this.state.overloadLastBonusSec = 0;
+      this.addLog('警报：单据队列过载！每审完一张仅延长递减的微弱时间！');
     } else {
       this.state.phase = 'desk_audit';
     }
@@ -443,7 +476,12 @@ export class GameController {
 
     if (cfg.isOverloadDay) {
       this.state.overloadProcessed += 1;
-      const shouldReveal = this.state.overloadProcessed >= 6 || this.state.san <= 2;
+      // 动态递减加时：24s 起步，每单延长从 +4.5s 递减至 0s，让玩家高压全流程下畅快审约 10~13 张单据直至不可避免清零
+      const n = this.state.overloadProcessed;
+      const bonus = Math.max(0, Number((4.5 - (n - 1) * 0.45).toFixed(2)));
+      this.state.overloadLastBonusSec = bonus;
+      this.state.overloadTimerSec = Math.min(32, this.state.overloadTimerSec + bonus);
+      const shouldReveal = this.state.overloadTimerSec <= 0 || this.state.overloadProcessed >= 18;
       if (shouldReveal) {
         this.triggerFinaleReveal();
       } else {
@@ -461,7 +499,14 @@ export class GameController {
     const dayCompleted = this.state.currentVoucherIndex >= cfg.vouchers.length;
 
     if (dayCompleted) {
-      const report = buildDayReport(cfg, this.state.todayRecords, this.state.san);
+      const report = buildDayReport(
+        cfg,
+        this.state.todayRecords,
+        this.state.san,
+        this.state.hunger,
+        this.state.todayHatchPenalties,
+        this.state.compliance
+      );
       this.state.dayReports = [...this.state.dayReports, report];
       this.state.rationTier = report.nextRation;
       // 奖励读物将随次日食物一起从管道投放！
@@ -513,19 +558,34 @@ export class GameController {
     this.state.euphoricActive = this.state.rationTier === 'euphoric';
     this.state.currentVoucherIndex = 0;
     this.state.todayRecords = [];
+    this.state.todayHatchPenalties = 0;
     this.state.secret.compartmentOpen = false;
+    // Day 1~2 的随意敲管不计入 Day 3+ 的 3 次回敲计数，确保 Day 3 必须完整连敲 3 下
+    if (!this.state.secret.pipeReplied) {
+      this.state.secret.pipeKnocks = 0;
+    }
 
-    // 每日睡眠基础 SAN 恢复（后期噩梦导致恢复衰减）
+    // 每日起床饥饿值下降（Day 2..6 归零直接触发饿死结局；Day 7 过载日无食物保留残余体力进终幕）
+    if (this.state.day < 7) {
+      const starved = this.adjustHunger(-DAILY_HUNGER_DECAY);
+      if (starved) {
+        return;
+      }
+    } else {
+      this.state.hunger = Math.max(12, this.state.hunger - 24);
+      this.state.minHunger = Math.min(this.state.minHunger, this.state.hunger);
+    }
+
+    // 每日睡眠基础 SAN 恢复（略微收紧以提高整体难度，全反抗极限操作可擦边存活）
     if (this.state.day <= 4) {
-      this.adjustSan(8, true);
+      this.adjustSan(6, true);
     } else if (this.state.day === 5) {
-      this.adjustSan(5, true);
+      this.adjustSan(4, true);
     } else if (this.state.day === 6) {
-      this.adjustSan(2, true);
+      this.adjustSan(4, true);
     } else if (this.state.day === 7) {
-      // 第 7 天强压开场
+      // 第 7 天强压开场（不覆写前 6 天的 minSan 统计）
       this.state.san = Math.min(this.state.san, 24);
-      this.state.minSan = Math.min(this.state.minSan, this.state.san);
     }
 
     this.addLog(`07:00 // 第 ${this.state.day} 天开始。`);
@@ -536,7 +596,6 @@ export class GameController {
     this.state.phase = 'finale_reveal';
     this.state.station = 'wall';
     this.state.san = Math.min(this.state.san, 5);
-    this.state.minSan = Math.min(this.state.minSan, this.state.san);
     this.emit();
   }
 
@@ -545,14 +604,21 @@ export class GameController {
     this.emit();
   }
 
-  triggerEarlyCollapse(): void {
+  triggerEarlyCollapse(reason: CollapseReason = 'san'): void {
     this.state.earlyCollapsed = true;
-    this.state.san = 0;
-    this.state.minSan = 0;
+    this.state.collapseReason = reason;
+    if (reason === 'starvation') {
+      this.state.hunger = 0;
+      this.state.minHunger = 0;
+      this.addLog(`【紧急中止】样本 7741 于第 ${this.state.day} 天饥饿值归零，因低血糖休克倒毙。`);
+    } else {
+      this.state.san = 0;
+      this.state.minSan = 0;
+      this.addLog(`【紧急中止】样本 7741 于第 ${this.state.day} 天理智归零，提前执行清除程序。`);
+    }
     this.state.phase = 'early_collapse';
     this.state.station = 'room';
     this.state.secret.compartmentOpen = false;
-    this.addLog(`【紧急中止】样本 7741 于第 ${this.state.day} 天理智归零，提前执行清除程序。`);
     this.emit();
   }
 
@@ -567,14 +633,27 @@ export class GameController {
     this.emit();
   }
 
-  /** 调整 SAN；若第 1~6 天内归零，直接触发提前崩溃结局并返回 true */
+  /** 调整饥饿值；若第 1~6 天内归零，直接触发饿死结局并返回 true */
+  private adjustHunger(delta: number, suppressCollapse = false): boolean {
+    this.state.hunger = clamp(this.state.hunger + delta, 0, 100);
+    if (this.state.hunger < this.state.minHunger) {
+      this.state.minHunger = this.state.hunger;
+    }
+    if (!suppressCollapse && this.state.day < 7 && this.state.hunger <= 0) {
+      this.triggerEarlyCollapse('starvation');
+      return true;
+    }
+    return false;
+  }
+
+  /** 调整 SAN；前 6 天才计入 minSan 统计（排除第 7 天剧情强制归零）；第 1~6 天内归零直接触发提前崩溃结局 */
   private adjustSan(delta: number, suppressCollapse = false): boolean {
     this.state.san = clamp(this.state.san + delta, 0, 100);
-    if (this.state.san < this.state.minSan) {
+    if (this.state.day < 7 && this.state.san < this.state.minSan) {
       this.state.minSan = this.state.san;
     }
     if (!suppressCollapse && this.state.day < 7 && this.state.san <= 0) {
-      this.triggerEarlyCollapse();
+      this.triggerEarlyCollapse('san');
       return true;
     }
     return false;

@@ -3,7 +3,7 @@ import './styles/desk.css';
 import { GameController } from './game/state';
 import { GameState } from './game/types';
 import { RoomScene, InteractiveTarget } from './scene/RoomScene';
-import { SoundEngine, AmbienceMode } from './audio/SoundEngine';
+import { SoundEngine, AmbienceMode, MusicTrack } from './audio/SoundEngine';
 import { GameUI, UIHooks } from './ui/GameUI';
 
 function getElementOrThrow<T extends HTMLElement>(id: string): T {
@@ -28,6 +28,22 @@ function getAmbienceForPhase(phase: GameState['phase']): AmbienceMode {
       return 'gas';
     default:
       return 'room';
+  }
+}
+
+function getMusicForState(state: GameState): MusicTrack {
+  switch (state.phase) {
+    case 'title':
+    case 'ending_review':
+    case 'early_collapse':
+    case 'gas_reset':
+      return 'off';
+    case 'day7_overload':
+      return 'overload';
+    case 'finale_reveal':
+      return 'finale';
+    default:
+      return state.day >= 7 ? 'overload' : 'bureaucracy';
   }
 }
 
@@ -67,6 +83,7 @@ function boot(): void {
     onKnockPipe: () => hooks.onKnockPipe(),
     onTurnScrew: () => hooks.onTurnScrew(),
     onCloseHatch: () => hooks.onCloseHatch(),
+    onHatchTimeout: () => hooks.onHatchTimeout(),
     onSubmitDecision: (decision) => hooks.onSubmitDecision(decision),
     onNextDay: () => hooks.onNextDay(),
     onToggleMute: () => hooks.onToggleMute(),
@@ -139,7 +156,7 @@ function boot(): void {
         sound.playWarningBeep();
         return;
       }
-      if (res.sanDelta < 0) {
+      if (res.hungerDelta <= 20) {
         sound.playGlitch();
         ui.showToast(res.message, 'warn');
       } else {
@@ -192,7 +209,6 @@ function boot(): void {
       } else {
         sound.playUiClick();
       }
-      ui.showToast(res.quote, 'normal');
     },
 
     onEnterDesk: () => {
@@ -239,9 +255,6 @@ function boot(): void {
       if (res.replied) {
         sound.playPipeReply();
         window.setTimeout(() => sound.playGlitch(), 550);
-        ui.showToast(res.message, 'rebel');
-      } else {
-        ui.showToast(res.message, 'normal');
       }
       return res;
     },
@@ -251,13 +264,10 @@ function boot(): void {
       if (res.unlockedNow) {
         sound.playHatchOpen();
         sound.playGlitch();
-        ui.showToast(res.message, 'rebel');
       } else if (res.toggledOpen) {
         sound.playHatchOpen();
-        ui.showToast(res.message, res.isOpen ? 'rebel' : 'normal');
       } else {
         sound.playScrewTurn();
-        ui.showToast(res.message, 'normal');
       }
       return res;
     },
@@ -265,7 +275,15 @@ function boot(): void {
     onCloseHatch: () => {
       sound.playHatchOpen();
       controller.closeSecretCompartment();
-      ui.showToast('已合上左下角金属暗格盖板。', 'normal');
+    },
+
+    onHatchTimeout: () => {
+      const res = controller.penalizeHatchTimeout();
+      sound.playWarningBeep();
+      sound.playGlitch();
+      if (!res.collapsed) {
+        ui.setPipeFlash(res.message, 'bad');
+      }
     },
 
     onSubmitDecision: (decision) => {
@@ -281,6 +299,7 @@ function boot(): void {
       if (triggerFinale) {
         finaleStep = 0;
         ui.setFinaleStep(0);
+        roomScene.setFinaleAct(0);
         sound.playWallOpen();
         return;
       }
@@ -321,9 +340,14 @@ function boot(): void {
       window.setTimeout(() => {
         controller.advanceToNextDay();
         sleepInFlight = false;
+        const stNow = controller.getState();
+        if (stNow.phase === 'early_collapse') {
+          sound.playGlitch();
+          sound.playWarningBeep();
+          return;
+        }
         sound.playAlarm();
-        const dayNow = controller.getState().day;
-        if (dayNow >= 7) {
+        if (stNow.day >= 7) {
           sound.playGlitch();
         } else {
           window.setTimeout(() => {
@@ -354,6 +378,7 @@ function boot(): void {
       finaleStep += 1;
       if (finaleStep < 5) {
         ui.setFinaleStep(finaleStep);
+        roomScene.setFinaleAct(finaleStep);
         sound.playUiClick();
         return;
       }
@@ -401,6 +426,7 @@ function boot(): void {
     roomScene.syncState(state);
     ui.render(state);
     sound.setAmbience(getAmbienceForPhase(state.phase));
+    sound.setMusic(getMusicForState(state), state.day, state.san);
   };
 
   controller.subscribe(syncAll);
@@ -418,15 +444,16 @@ function boot(): void {
     if (triggered) {
       finaleStep = 0;
       ui.setFinaleStep(0);
+      roomScene.setFinaleAct(0);
       sound.playWallOpen();
       overloadHeartbeatAcc = 0;
       return;
     }
-    ui.render(controller.getState());
+    ui.paintOverloadStrip(controller.getState());
     overloadHeartbeatAcc += TICK_MS;
     if (overloadHeartbeatAcc >= 950) {
       overloadHeartbeatAcc = 0;
-      const urgency = 1 - Math.min(1, controller.getState().overloadTimerSec / 25);
+      const urgency = 1 - Math.min(1, controller.getState().overloadTimerSec / 18);
       sound.playHeartbeat(0.55 + urgency * 0.45);
     }
   }, TICK_MS);

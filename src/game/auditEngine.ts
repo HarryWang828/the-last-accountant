@@ -1,3 +1,4 @@
+import { pickDailyBook } from './books';
 import {
   AuditDecision,
   AuditRecord,
@@ -29,21 +30,21 @@ export function evaluateVoucherDecision(
   let rebellionDelta = 0;
 
   if (followedManual) {
-    complianceDelta += 6;
-    // 审核正确可轻微恢复理智；第 6 天因荒谬规则（1+1=3）带来精神反噬，恢复降为 0/-2
-    if (day <= 4) sanDelta += 2;
-    else if (day === 5) sanDelta += 1;
+    complianceDelta += 5;
+    // 提高 SAN 压力：仅前 3 天轻微恢复，中后期不再白嫖回满，第 6 天荒谬规则反噬
+    if (day <= 3) sanDelta += 1;
+    else if (day <= 5) sanDelta += 0;
     else if (day === 6) sanDelta -= 2;
   } else {
-    complianceDelta -= 8;
-    // 审核失误直接扣除 SAN 值
-    sanDelta -= 8;
+    complianceDelta -= 10;
+    // 审核失误扣除更重 SAN 值
+    sanDelta -= 11;
   }
 
-  // 配合虚构反抗者“CRACK_07”会显著拉高反抗度并额外拉低 SAN（叠加错误扣减约 -18，高压但不至于第 3 天秒死）
+  // 配合虚构反抗者“CRACK_07”会显著拉高反抗度并重扣 SAN（叠加错误 -19，更具生存压迫感）
   if (followedRebel) {
     rebellionDelta += 18;
-    sanDelta -= 10;
+    sanDelta -= 8;
   } else if (hasRebelDirective && followedManual) {
     complianceDelta += 4;
     sanDelta -= 1;
@@ -73,27 +74,37 @@ export function evaluateVoucherDecision(
   };
 }
 
-/** 根据当日审核记录生成日终报告与次日奖惩配给 */
+/** 根据当日审核记录生成日终报告与次日奖惩配给（每日 1~5 必发双轨读物/秘密纸条） */
 export function buildDayReport(
   dayConfig: DayConfig,
   todayRecords: AuditRecord[],
-  sanAfterDay: number
+  sanAfterDay: number,
+  hungerAfterDay = 80,
+  hatchPenalties = 0,
+  complianceAfterDay = 70
 ): DayReport {
   const totalReviewed = todayRecords.length;
   const manualCorrect = todayRecords.filter((r) => r.followedManual).length;
   const rebelFollowed = todayRecords.filter((r) => r.followedRebel).length;
   const accuracy = totalReviewed > 0 ? manualCorrect / totalReviewed : 0;
 
-  let grade: DayReport['grade'];
-  if (accuracy >= 0.99) grade = 'S';
-  else if (accuracy >= 0.8) grade = 'A';
-  else if (accuracy >= 0.6) grade = 'B';
-  else if (accuracy >= 0.4) grade = 'C';
-  else grade = 'D';
+  const GRADES: DayReport['grade'][] = ['S', 'A', 'B', 'C', 'D'];
+  let gradeIdx: number;
+  if (accuracy >= 0.99) gradeIdx = 0;
+  else if (accuracy >= 0.8) gradeIdx = 1;
+  else if (accuracy >= 0.6) gradeIdx = 2;
+  else if (accuracy >= 0.4) gradeIdx = 3;
+  else gradeIdx = 4;
+
+  // 若当日暗格超时未合盖被监控抓拍，每抓拍一次评级强制下降一档
+  if (hatchPenalties > 0) {
+    gradeIdx = Math.min(GRADES.length - 1, gradeIdx + hatchPenalties);
+  }
+  const grade = GRADES[gradeIdx];
 
   let nextRation: RationTier = 'standard';
   let euphoricGranted = false;
-  let bookGranted = undefined;
+  const bookGranted = pickDailyBook(dayConfig.day, complianceAfterDay, rebelFollowed);
   let aiComment = '';
 
   if (sanAfterDay <= 32 || (dayConfig.day >= 5 && sanAfterDay <= 42)) {
@@ -103,14 +114,12 @@ export function buildDayReport(
   } else if (grade === 'S') {
     nextRation = 'euphoric';
     euphoricGranted = true;
-    bookGranted = dayConfig.rewardBook;
     aiComment =
-      '杰出合规！明日通风管道将注入微量欣快气雾，并随食物投放一册受控纸质读物。';
+      '杰出合规！明日通风管道将注入微量欣快气雾，并按例投放满额配给。';
   } else if (grade === 'A') {
     nextRation = 'enhanced';
-    bookGranted = dayConfig.rewardBook;
     aiComment =
-      '良好表现。明日维持定量 1 营养配给，并随管道投放一册受控纸质读物。';
+      '良好表现。明日投放增强营养配给，请继续保持绝对服从。';
   } else if (grade === 'B') {
     nextRation = 'standard';
     aiComment = '表现及格，存在轻微错账。明日维持定量 1 标准饮用水与预制食品。';
@@ -120,6 +129,9 @@ export function buildDayReport(
       '严重失职！明日预制食品配给减半，饮用水改为温热回收水。请重新熟读核算手册。';
   }
 
+  if (hatchPenalties > 0) {
+    aiComment += ` [严重违纪：暗格超时暴露 ${hatchPenalties} 次，当日评级强制降级。]`;
+  }
   if (rebelFollowed > 0) {
     aiComment += ' [内部注记：检测到异常偏移决策，样本熵值上升。]';
   }
@@ -135,7 +147,8 @@ export function buildDayReport(
     euphoricGranted,
     bookGranted,
     aiComment,
-    sanEnd: sanAfterDay
+    sanEnd: sanAfterDay,
+    hungerEnd: hungerAfterDay
   };
 }
 
@@ -145,31 +158,43 @@ export function buildEndingSummary(state: GameState): EndingSummary {
   const total = normalRecords.length;
   const correct = normalRecords.filter((r) => r.followedManual).length;
   const accuracyPct = total > 0 ? Math.round((correct / total) * 100) : 0;
-  const rebelCount = state.allRecords.filter((r) => r.followedRebel).length;
+  // 仅统计前 6 天真实反抗决策，排除第 7 天过载混乱单据污染结局分支
+  const rebelCount = normalRecords.filter((r) => r.followedRebel).length;
   const booksReadCount = state.unlockedBooks.length;
 
-  // 提前崩溃结局（Day 1~6 内 SAN 归零）
+  // 提前崩溃结局（Day 1~6 内 SAN 归零 或 饥饿归零触发饿死结局）
   if (state.earlyCollapsed) {
+    const isStarved = state.collapseReason === 'starvation';
     const score = clamp(Math.round(accuracyPct * 0.35 + state.day * 5), 5, 45);
     return {
-      title: '样本 #7741：提前崩毁的低韧性残次品',
-      classification: `第 ${state.day} 天神经崩溃 // 实验中止`,
+      title: isStarved
+        ? '样本 #7741：营养耗竭失效（饿死结局）'
+        : '样本 #7741：提前崩毁的低韧性残次品',
+      classification: isStarved
+        ? `第 ${state.day} 天重度饥饿休克 // 实验中止`
+        : `第 ${state.day} 天神经崩溃 // 实验中止`,
       score,
       grade: 'F',
       accuracyPct,
       rebelComplianceCount: rebelCount,
-      minSanReached: 0,
+      minSanReached: state.minSan,
+      minHungerReached: isStarved ? 0 : state.minHunger,
       booksReadCount,
       earlyCollapsed: true,
+      collapseReason: state.collapseReason ?? 'san',
       collapsedOnDay: state.day,
       slackingWarnings: state.slackingWarnings,
-      aiVerdict: `受试者未撑到第 7 周期峰值压力测试，于第 ${state.day} 天即发生不可逆的理智归零。无法提取有效的防递归坍缩熵值。已提前注入清除气体，准备替换为 7742 号样本。`,
+      aiVerdict: isStarved
+        ? `受试者于第 ${state.day} 天因未按时进食或长期摄入劣质配给导致饥饿值归零，在隔间地板上因低血糖休克身亡。生物燃料管理不合格，已回收遗体并准备启用 7742 号样本。`
+        : `受试者未撑到第 7 周期峰值压力测试，于第 ${state.day} 天即发生不可逆的理智归零。无法提取有效的防递归坍缩熵值。已提前注入清除气体，准备替换为 7742 号样本。`,
       highlights: [
-        `实验中止于：第 ${state.day} 天（未能抵达第 7 天墙壁开启真相）`,
-        `截至崩溃前手册合规率：${accuracyPct}%（${correct}/${total} 份单据）`,
+        isStarved
+          ? `实验中止于：第 ${state.day} 天（饥饿值归零，触发饿死结局）`
+          : `实验中止于：第 ${state.day} 天（未能抵达第 7 天墙壁开启真相）`,
+        `截至中止前手册合规率：${accuracyPct}%（${correct}/${total} 份单据）`,
+        `最低理智 SAN：${state.minSan}% · 最低饱食度：${isStarved ? 0 : state.minHunger}%`,
         `配合虚构反抗者【CRACK_07】次数：${rebelCount} 次`,
-        `期间触发摸鱼警告：${state.slackingWarnings} 次`,
-        `拾取并解锁纸质读物：${booksReadCount} / 3 册`
+        `拾取并解锁纸质读物/密条：${booksReadCount} / 5 份 · 摸鱼警告：${state.slackingWarnings} 次`
       ]
     };
   }
@@ -206,9 +231,9 @@ export function buildEndingSummary(state: GameState): EndingSummary {
   const highlights: string[] = [
     `前 6 天手册合规率：${accuracyPct}%（${correct}/${total} 份单据符合当日条款）`,
     `听从虚构反抗者【CRACK_07】次数：${rebelCount} 次`,
-    `精神理智（SAN）最低跌至：${state.minSan}%`,
+    `前 6 天精神理智（SAN）最低跌至：${state.minSan}% · 饱食度最低跌至：${state.minHunger}%`,
     `第 7 天过载洪流中坚持审批：${state.overloadProcessed} 份崩溃单据`,
-    `拾取纸质档案读物：${booksReadCount} / 3 册 · 摸鱼警告：${state.slackingWarnings} 次`
+    `拾取纸质档案读物/密条：${booksReadCount} / 5 份 · 摸鱼警告：${state.slackingWarnings} 次`
   ];
 
   return {
@@ -219,6 +244,7 @@ export function buildEndingSummary(state: GameState): EndingSummary {
     accuracyPct,
     rebelComplianceCount: rebelCount,
     minSanReached: state.minSan,
+    minHungerReached: state.minHunger,
     booksReadCount,
     earlyCollapsed: false,
     slackingWarnings: state.slackingWarnings,

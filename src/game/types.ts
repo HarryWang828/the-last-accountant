@@ -126,6 +126,8 @@ export interface AuditRecord {
   rebellionDelta: number;
 }
 
+export type CollapseReason = 'san' | 'starvation';
+
 export interface DayReport {
   day: number;
   totalReviewed: number;
@@ -138,6 +140,7 @@ export interface DayReport {
   bookGranted?: BookExcerpt;
   aiComment: string;
   sanEnd: number;
+  hungerEnd: number;
 }
 
 export interface EndingSummary {
@@ -148,8 +151,10 @@ export interface EndingSummary {
   accuracyPct: number;
   rebelComplianceCount: number;
   minSanReached: number;
+  minHungerReached: number;
   booksReadCount: number;
   earlyCollapsed: boolean;
+  collapseReason?: CollapseReason;
   collapsedOnDay?: number;
   slackingWarnings: number;
   aiVerdict: string;
@@ -162,6 +167,8 @@ export interface GameState {
   station: CameraStation;
   san: number; // 0..100
   minSan: number;
+  hunger: number; // 0..100，每日起床下降，归零触发饿死结局
+  minHunger: number;
   compliance: number; // 0..100
   rebellion: number; // 0..100
   rationTier: RationTier;
@@ -187,7 +194,12 @@ export interface GameState {
   dayReports: DayReport[];
   overloadProcessed: number;
   overloadTimerSec: number;
+  /** 第 7 天最近一次审单获得的递减加时（秒），用于 UI 提示压迫感 */
+  overloadLastBonusSec: number;
+  /** 当日暗格超时未合盖触发的监控抓拍次数（降低当日评级） */
+  todayHatchPenalties: number;
   earlyCollapsed: boolean;
+  collapseReason?: CollapseReason;
   logFeed: string[];
   endingSummary: EndingSummary | null;
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CameraStation, GameState } from '../game/types';
+import { FinaleTower } from './FinaleTower';
 
 export type InteractiveTarget = 'desk' | 'chute' | 'coffee' | 'plant';
 export type DeskMachineryAction =
@@ -82,7 +83,8 @@ export class RoomScene {
   private tubeMesh!: THREE.Mesh;
 
   private frontWallGroup!: THREE.Group;
-  private dataCenterGroup!: THREE.Group;
+  private deskGroup!: THREE.Group;
+  private finaleTower!: FinaleTower;
   private rationGroup!: THREE.Group;
   private wormMeshes: THREE.Mesh[] = [];
   private plantLeaves: THREE.Mesh[] = [];
@@ -400,6 +402,7 @@ export class RoomScene {
 
     // ---- 1. 工作台 (Desk) ----
     const deskGroup = new THREE.Group();
+    this.deskGroup = deskGroup;
     const deskTop = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.08, 1.05), woodDesk);
     deskTop.position.set(0, 0.82, -1.72);
     deskGroup.add(deskTop);
@@ -690,63 +693,14 @@ export class RoomScene {
     this.interactables.push({ mesh: coffeeGroup, target: 'coffee' });
   }
 
-  /** 第 7 天前墙打开后露出的无尽数据中心蜂巢阵列 */
+  /** 第 7 天前墙打开后露出的黑客帝国式中空电流巨塔与环形千层办公室 */
   private buildDataCenterBackdrop(): void {
-    this.dataCenterGroup = new THREE.Group();
-    this.dataCenterGroup.visible = false;
+    this.finaleTower = new FinaleTower();
+    this.scene.add(this.finaleTower.group);
+  }
 
-    const cols = 15;
-    const rows = 8;
-    const layers = 3;
-    const count = cols * rows * layers;
-
-    // 发光隔间框架
-    const cellGeo = new THREE.BoxGeometry(2.6, 1.8, 0.25);
-    const cellTex = createPixelTexture(32, 24, (ctx, w, h) => {
-      ctx.fillStyle = '#0d1b22';
-      ctx.fillRect(0, 0, w, h);
-      // 发光内框
-      ctx.fillStyle = '#5eb6c9';
-      ctx.fillRect(2, 2, w - 4, h - 4);
-      ctx.fillStyle = '#142a34';
-      ctx.fillRect(4, 4, w - 8, h - 8);
-      // 桌子和伏案人类剪影
-      ctx.fillStyle = '#070e12';
-      ctx.fillRect(8, 15, 16, 5);
-      ctx.fillRect(13, 9, 6, 6);
-      // 屏幕绿点
-      ctx.fillStyle = '#5eff9e';
-      ctx.fillRect(17, 11, 4, 3);
-    });
-    const cellMat = new THREE.MeshBasicMaterial({ map: cellTex });
-    const instancedCells = new THREE.InstancedMesh(cellGeo, cellMat, count);
-
-    const dummy = new THREE.Object3D();
-    let idx = 0;
-    for (let l = 0; l < layers; l++) {
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const x = (c - (cols - 1) / 2) * 3.4 + (l % 2) * 1.5;
-          const y = (r - 2.5) * 2.4;
-          const z = -10 - l * 11;
-          dummy.position.set(x, y, z);
-          dummy.updateMatrix();
-          instancedCells.setMatrixAt(idx++, dummy.matrix);
-        }
-      }
-    }
-    this.dataCenterGroup.add(instancedCells);
-
-    // 巨型冷光立柱
-    const pillarGeo = new THREE.BoxGeometry(0.45, 36, 0.45);
-    const pillarMat = new THREE.MeshBasicMaterial({ color: 0x3b7a8c });
-    [-12, -4, 4, 12].forEach((px) => {
-      const pillar = new THREE.Mesh(pillarGeo, pillarMat);
-      pillar.position.set(px, 4, -8.5);
-      this.dataCenterGroup.add(pillar);
-    });
-
-    this.scene.add(this.dataCenterGroup);
+  public setFinaleAct(actIndex: number): void {
+    this.finaleTower.setAct(actIndex);
   }
 
   /** 失忆麻醉气体粒子 */
@@ -844,14 +798,18 @@ export class RoomScene {
       }
     });
 
-    // 数据中心背景可见性
-    this.dataCenterGroup.visible =
-      state.phase === 'finale_reveal' || state.phase === 'gas_reset';
+    // 数据中心背景可见性 + 终幕动画时隐藏工作台与进件/吸附管道避免遮挡画面
+    const inFinale = state.phase === 'finale_reveal' || state.phase === 'gas_reset';
+    this.finaleTower.group.visible = inFinale;
+    if (this.deskGroup) {
+      this.deskGroup.visible = !inFinale;
+    }
 
     if (state.phase === 'title' || state.phase === 'wake_up') {
       if (state.day === 1) {
         this.wallOpenProgress = 0;
         this.gasProgress = 0;
+        this.finaleTower.setAct(0);
       }
     }
   }
@@ -867,20 +825,36 @@ export class RoomScene {
     const phase = state?.phase ?? 'title';
     const station = state?.station ?? 'room';
 
-    // 1. 相机平滑运镜 + 鼠标轻微环顾 + SAN/饥饿抖动
-    const targetPose = STATION_POSES[station] ?? STATION_POSES.room;
-    const lerpSpeed = phase === 'finale_reveal' ? 1.8 : 4.2;
-    this.currentPos.lerp(targetPose.pos, Math.min(1, dt * lerpSpeed));
-    this.currentLook.lerp(targetPose.look, Math.min(1, dt * lerpSpeed));
+    // 1. 相机平滑运镜 + 终幕电影缓慢推进与局部放大 + 鼠标轻微环顾 + SAN/饥饿抖动
+    const isFinale = phase === 'finale_reveal' || phase === 'gas_reset';
+    if (isFinale) {
+      this.finaleTower.update(dt, this.time);
+      const fPose = this.finaleTower.getCameraPose(this.time, this.wallOpenProgress);
+      this.currentPos.lerp(fPose.pos, Math.min(1, dt * 1.45));
+      this.currentLook.lerp(fPose.look, Math.min(1, dt * 1.45));
+      if (Math.abs(this.camera.fov - fPose.fov) > 0.05) {
+        this.camera.fov += (fPose.fov - this.camera.fov) * Math.min(1, dt * 1.8);
+        this.camera.updateProjectionMatrix();
+      }
+    } else {
+      const targetPose = STATION_POSES[station] ?? STATION_POSES.room;
+      this.currentPos.lerp(targetPose.pos, Math.min(1, dt * 4.2));
+      this.currentLook.lerp(targetPose.look, Math.min(1, dt * 4.2));
+      if (Math.abs(this.camera.fov - 62) > 0.05) {
+        this.camera.fov += (62 - this.camera.fov) * Math.min(1, dt * 3.5);
+        this.camera.updateProjectionMatrix();
+      }
+    }
 
-    const lookOffsetX = this.mouseNdc.x * (phase === 'room_explore' ? 0.45 : 0.12);
-    const lookOffsetY = this.mouseNdc.y * (phase === 'room_explore' ? 0.28 : 0.08);
+    const lookOffsetX = this.mouseNdc.x * (phase === 'room_explore' ? 0.45 : isFinale ? 0.22 : 0.12);
+    const lookOffsetY = this.mouseNdc.y * (phase === 'room_explore' ? 0.28 : isFinale ? 0.14 : 0.08);
 
     let shakeX = 0;
     let shakeY = 0;
-    if (san < 50 || state?.rationTier === 'reduced' || phase === 'day7_overload') {
+    const hunger = state?.hunger ?? 100;
+    if (san < 50 || hunger < 30 || state?.rationTier === 'reduced' || phase === 'day7_overload') {
       const intensity =
-        phase === 'day7_overload' ? 0.035 : Math.max(0.004, (55 - san) * 0.00055);
+        phase === 'day7_overload' ? 0.035 : Math.max(0.004, (55 - Math.min(san, hunger)) * 0.00055);
       shakeX = (Math.random() - 0.5) * intensity;
       shakeY = (Math.random() - 0.5) * intensity;
     } else if (state?.euphoricActive) {
@@ -1054,6 +1028,7 @@ export class RoomScene {
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('pointermove', this.handlePointerMove);
     this.canvas.removeEventListener('click', this.handleClick);
+    this.finaleTower.dispose();
     this.renderer.dispose();
   }
 }
