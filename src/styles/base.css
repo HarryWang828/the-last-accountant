@@ -1,0 +1,140 @@
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #070a08;
+  color: #c3e8cd;
+  font-family: 'Consolas', 'Courier New', 'Microsoft YaHei', monospace;
+}
+
+#app {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #070a08;
+}
+
+#scene-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  z-index: 1;
+}
+
+#crt-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0.16) 0 1px,
+      rgba(0, 0, 0, 0) 1px 3px
+    ),
+    radial-gradient(
+      ellipse at center,
+      rgba(0, 0, 0, 0) 56%,
+      rgba(0, 0, 0, 0.62) 100%
+    );
+}
+
+#fx-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  pointer-events: none;
+  transition: opacity 0.4s ease, box-shadow 0.4s ease;
+}
+
+#app[data-phase='day7_overload'] #fx-overlay,
+#app[data-phase='early_collapse'] #fx-overlay {
+  box-shadow: inset 0 0 90px rgba(255, 45, 45, 0.42);
+  animation: fxAlarmPulse 0.7s steps(2, end) infinite;
+}
+
+#app[data-phase='gas_reset'] #fx-overlay {
+  background: radial-gradient(
+    circle at 50% 85%,
+    rgba(184, 242, 230, 0.55),
+    rgba(184, 242, 230, 0.18) 70%
+  );
+}
+
+@keyframes fxAlarmPulse {
+  0% { opacity: 0.95; }
+  50% { opacity: 0.35; }
+  100% { opacity: 0.95; }
+}
+
+#ui-root {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+}
+
+/* 确保空插槽永远透明无边框，绝不遮挡画面 */
+.slot-stage,
+.slot-modal,
+.slot-hover {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.slot-stage {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.slot-stage > * {
+  pointer-events: auto;
+}
+
+.slot-stage > .room-layer {
+  pointer-events: none;
+}
+
+.slot-desk {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(3, 8, 5, 0.74);
+  overflow: hidden;
+}
+
+/* 工作台自带完整顶栏，隐藏全局 HUD 防止顶部双栏重叠 */
+#app[data-phase='desk_audit'] .slot-hud,
+#app[data-phase='day7_overload'] .slot-hud {
+  display: none;
+}
+
+.slot-modal:empty,
+.slot-hover:empty,
+.slot-hud:empty {
+  display: none;
+}
+
+button,
+[data-action],
+[data-tab],
+[data-target],
+[data-station] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}

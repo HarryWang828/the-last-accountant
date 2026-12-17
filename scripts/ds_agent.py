@@ -33,17 +33,14 @@ ROLE_PROMPTS = {
 }
 
 MODEL_MAP = {
-    "chat": "deepseek-chat",
-    "reasoner": "deepseek-reasoner",
+    "flash": "deepseek-flash",
+    "chat": "deepseek-flash",
+    "reasoner": "deepseek-flash",
 }
 
 
 def load_api_key(repo_root: Path) -> str:
-    """Load DEEPSEEK_API_KEY from environment or local .env file."""
-    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-    if key:
-        return key
-
+    """Load DEEPSEEK_API_KEY from local .env first, then environment variable."""
     env_path = repo_root / ".env"
     if env_path.is_file():
         for raw_line in env_path.read_text(encoding="utf-8").splitlines():
@@ -52,10 +49,16 @@ def load_api_key(repo_root: Path) -> str:
                 continue
             k, v = line.split("=", 1)
             if k.strip() == "DEEPSEEK_API_KEY":
-                return v.strip().strip('"').strip("'")
+                val = v.strip().strip('"').strip("'")
+                if val:
+                    return val
+
+    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if key:
+        return key
 
     raise RuntimeError(
-        "Missing DEEPSEEK_API_KEY. Set it as an environment variable or in .env (ignored by git)."
+        "Missing DEEPSEEK_API_KEY. Set it in .env (ignored by git) or as an environment variable."
     )
 
 
@@ -82,16 +85,22 @@ def call_deepseek(
     system_prompt: str,
     user_prompt: str,
     timeout: int,
+    max_tokens: int | None,
+    effort: str,
 ) -> str:
     """Send a chat completion request to DeepSeek API and return content."""
-    payload = {
+    payload: dict[str, object] = {
         "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         "stream": False,
+        "reasoning_effort": effort,
+        "thinking": {"type": "enabled"},
     }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         API_URL,
@@ -115,7 +124,13 @@ def call_deepseek(
     if not choices:
         raise RuntimeError(f"Unexpected DeepSeek response: {body}")
     message = choices[0].get("message") or {}
-    return str(message.get("content", "")).strip()
+    finish = choices[0].get("finish_reason")
+    content = str(message.get("content", "")).strip()
+    if not content:
+        raise RuntimeError(f"DeepSeek returned empty content (finish_reason={finish}).")
+    if finish == "length":
+        print("[ds_agent warning] output reached length limit (finish_reason=length)", file=sys.stderr)
+    return content
 
 
 def parse_args() -> argparse.Namespace:
@@ -129,8 +144,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model",
         choices=sorted(MODEL_MAP.keys()),
-        default="chat",
-        help="DeepSeek model alias: chat (deepseek-chat) or reasoner (deepseek-reasoner).",
+        default="flash",
+        help="DeepSeek model alias (unified to deepseek-flash).",
+    )
+    parser.add_argument(
+        "--effort",
+        choices=["low", "medium", "high"],
+        default="high",
+        help="Reasoning effort level for deepseek-flash (default: high).",
     )
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--task", help="Task prompt string.")
@@ -142,7 +163,8 @@ def parse_args() -> argparse.Namespace:
         help="Optional file paths to attach as context.",
     )
     parser.add_argument("--out", help="Optional output file path.")
-    parser.add_argument("--timeout", type=int, default=180, help="HTTP timeout in seconds.")
+    parser.add_argument("--timeout", type=int, default=600, help="HTTP timeout in seconds.")
+    parser.add_argument("--max-tokens", type=int, default=None, help="Optional max output tokens.")
     return parser.parse_args()
 
 
@@ -166,6 +188,8 @@ def main() -> int:
         system_prompt=ROLE_PROMPTS[args.role],
         user_prompt=user_prompt,
         timeout=args.timeout,
+        max_tokens=args.max_tokens,
+        effort=args.effort,
     )
 
     if args.out:
