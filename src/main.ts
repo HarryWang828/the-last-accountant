@@ -5,6 +5,13 @@ import { GameState } from './game/types';
 import { RoomScene, InteractiveTarget } from './scene/RoomScene';
 import { SoundEngine, AmbienceMode, MusicTrack } from './audio/SoundEngine';
 import { GameUI, UIHooks } from './ui/GameUI';
+import {
+  loadArchive,
+  recordBookUnlock,
+  recordEndingUnlock,
+  resetArchive,
+  saveAudioPrefs
+} from './game/achievements';
 
 function getElementOrThrow<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -55,10 +62,16 @@ function boot(): void {
   const controller = new GameController();
   const sound = new SoundEngine();
 
+  // 启动时恢复上次保存的音乐/音效偏好
+  const initialArchive = loadArchive();
+  sound.setMusicMuted(initialArchive.musicMuted);
+  sound.setSfxMuted(initialArchive.sfxMuted);
+
   let finaleStep = 0;
   let finaleResetInFlight = false;
   let sleepInFlight = false;
   let overloadHeartbeatAcc = 0;
+  let recordedEndingForRun = false;
 
   let ui!: GameUI;
   let hooks!: UIHooks;
@@ -87,6 +100,10 @@ function boot(): void {
     onSubmitDecision: (decision) => hooks.onSubmitDecision(decision),
     onNextDay: () => hooks.onNextDay(),
     onToggleMute: () => hooks.onToggleMute(),
+    onToggleMusic: () => hooks.onToggleMusic(),
+    onToggleSfx: () => hooks.onToggleSfx(),
+    onResetArchive: () => hooks.onResetArchive(),
+    getAudioPrefs: () => hooks.getAudioPrefs(),
     onPlayClick: () => hooks.onPlayClick(),
     onOpenBook: () => hooks.onOpenBook(),
     onFinaleNext: () => hooks.onFinaleNext(),
@@ -100,6 +117,7 @@ function boot(): void {
       finaleStep = 0;
       finaleResetInFlight = false;
       sleepInFlight = false;
+      recordedEndingForRun = false;
       controller.startNewGame();
       sound.playAlarm();
       window.setTimeout(() => {
@@ -167,6 +185,7 @@ function boot(): void {
     onPickupBook: () => {
       const res = controller.pickupBookFromChute();
       if (res.picked) {
+        if (res.bookId) recordBookUnlock(res.bookId);
         sound.playPaper();
         ui.showToast(res.message, 'good');
       } else {
@@ -360,8 +379,34 @@ function boot(): void {
     onToggleMute: () => {
       const next = !sound.isMuted();
       sound.setMuted(next);
+      saveAudioPrefs(sound.isMusicMuted(), sound.isSfxMuted());
       return next;
     },
+
+    onToggleMusic: () => {
+      sound.unlock();
+      const next = !sound.isMusicMuted();
+      sound.setMusicMuted(next);
+      saveAudioPrefs(sound.isMusicMuted(), sound.isSfxMuted());
+      return next;
+    },
+
+    onToggleSfx: () => {
+      sound.unlock();
+      const next = !sound.isSfxMuted();
+      sound.setSfxMuted(next);
+      saveAudioPrefs(sound.isMusicMuted(), sound.isSfxMuted());
+      return next;
+    },
+
+    onResetArchive: () => {
+      resetArchive();
+    },
+
+    getAudioPrefs: () => ({
+      musicMuted: sound.isMusicMuted(),
+      sfxMuted: sound.isSfxMuted()
+    }),
 
     onPlayClick: () => {
       sound.unlock();
@@ -404,6 +449,7 @@ function boot(): void {
       finaleStep = 0;
       finaleResetInFlight = false;
       sleepInFlight = false;
+      recordedEndingForRun = false;
       controller.startNewGame();
       sound.playAlarm();
       window.setTimeout(() => {
@@ -423,6 +469,10 @@ function boot(): void {
   );
 
   const syncAll = (state: GameState): void => {
+    if (state.phase === 'ending_review' && state.endingSummary && !recordedEndingForRun) {
+      recordedEndingForRun = true;
+      recordEndingUnlock(state.endingSummary);
+    }
     roomScene.syncState(state);
     ui.render(state);
     sound.setAmbience(getAmbienceForPhase(state.phase));
@@ -431,6 +481,16 @@ function boot(): void {
 
   controller.subscribe(syncAll);
   syncAll(controller.getState());
+
+  // 终幕快速预览入口（仅手动携带 ?preview=finale 时生效，正常游玩无影响）
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('preview') === 'finale') {
+    const act = Math.max(0, Math.min(4, Number(params.get('act') ?? '0') || 0));
+    finaleStep = act;
+    controller.triggerFinaleReveal();
+    ui.setFinaleStep(act);
+    roomScene.setFinaleAct(act);
+  }
 
   // 第 7 天过载倒计时 & 心跳循环
   const TICK_MS = 200;

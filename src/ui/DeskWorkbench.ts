@@ -195,7 +195,7 @@ export function renderDeskWorkbench(input: DeskRenderInput): string {
       <span class="audit-feedback ${statusBannerTone}" aria-live="polite">${escapeHtml(statusBannerText)}</span>
     </div>
     <div class="topbar-right">
-      <button type="button" class="desk-btn mute-btn${isMuted ? ' is-muted' : ''}" data-action="toggle-mute" aria-pressed="${isMuted}" aria-label="${isMuted ? '取消静音' : '静音'}">${isMuted ? '静音' : '声响'}</button>
+      <button type="button" class="desk-btn mute-btn${isMuted ? ' is-muted' : ''}" data-action="open-settings" aria-label="系统设置">⚙ 设置</button>
       <button type="button" class="desk-btn leave-btn" data-action="leave-desk">离席</button>
     </div>
   </header>`;

@@ -25,6 +25,18 @@ import {
   getPlateSecretNote,
   pickGhostWhisper
 } from './DeskEasterEggs';
+import {
+  getBookCatalog,
+  loadArchive,
+  resolveEndingId
+} from '../game/achievements';
+import {
+  ARCHIVE_UI_STYLES,
+  renderArchiveShowcase,
+  renderLandscapeGuide,
+  renderSettingsGearButton,
+  renderSettingsModal
+} from './ArchiveShowcase';
 
 export interface UIHooks {
   onStartGame: () => void;
@@ -49,6 +61,10 @@ export interface UIHooks {
   onSubmitDecision: (decision: AuditDecision) => void;
   onNextDay: () => void;
   onToggleMute: () => boolean;
+  onToggleMusic: () => boolean;
+  onToggleSfx: () => boolean;
+  onResetArchive: () => void;
+  getAudioPrefs: () => { musicMuted: boolean; sfxMuted: boolean };
   onPlayClick: () => void;
   onOpenBook: () => void;
   onFinaleNext: () => void;
@@ -336,10 +352,11 @@ const GAME_UI_STYLES = `
 }
 
 /* ---------- 弹窗 ---------- */
-.slot-modal { position: absolute; inset: 0; }
-.modal-backdrop { position: absolute; inset: 0; background: rgba(2, 8, 5, 0.76); pointer-events: auto; }
+.slot-modal { position: absolute; inset: 0; z-index: 65; pointer-events: none; }
+.slot-overlay { position: fixed; inset: 0; z-index: 80; pointer-events: none; }
+.modal-backdrop { position: absolute; inset: 0; z-index: 1; background: rgba(2, 8, 5, 0.76); pointer-events: auto; }
 .modal-card {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  position: absolute; z-index: 2; left: 50%; top: 50%; transform: translate(-50%, -50%);
   width: min(580px, 94vw); max-height: 88vh; overflow: auto;
   background: #08130d; border: 2px solid #2f6b46; padding: 18px;
   box-shadow: 0 0 0 4px rgba(9, 20, 14, 0.9), 0 0 46px rgba(75, 255, 140, 0.14);
@@ -636,6 +653,42 @@ const GAME_UI_STYLES = `
   .finale-act { font-size: 10px; margin-bottom: 2px; }
   .finale-lines p { font-size: 11.5px; line-height: 1.4; margin: 2px 0; }
 }
+
+/* ---------- 手机竖屏防溢出与防重叠兜底 ---------- */
+@media (max-width: 600px) and (orientation: portrait) {
+  .hud-bar {
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 6px;
+    padding: 6px 8px;
+  }
+  .hud-left { flex: 1 1 auto; min-width: 0; }
+  .hud-right { flex: 0 0 auto; margin-left: auto; gap: 4px; }
+  .hud-meters {
+    order: 3;
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .meter { width: auto; min-width: 0; font-size: 9px; }
+  .station-row {
+    top: calc(max(4px, env(safe-area-inset-top)) + 74px);
+    left: 8px;
+    right: 8px;
+    max-width: none;
+    gap: 4px;
+  }
+  .room-banner {
+    top: calc(max(4px, env(safe-area-inset-top)) + 132px);
+    left: 8px;
+    right: auto;
+    font-size: 10px;
+    padding: 2px 8px;
+  }
+  .room-dock { gap: 5px; padding: 0 6px; }
+  .room-dock button { flex: 1 1 0; padding: 6px 4px; font-size: 10px; white-space: nowrap; }
+}
 `;
 
 export class GameUI {
@@ -658,6 +711,9 @@ export class GameUI {
 
   private hoveredTarget: InteractiveTarget | null = null;
   private activeModal: RoomModal | null = null;
+  private settingsOpen = false;
+  private archiveModalOpen = false;
+  private archiveBookId: string | null = null;
   private bookModalId: string | null = null;
   private bookSpreadIndex = 0;
 
@@ -731,12 +787,14 @@ export class GameUI {
     this.appEl.dataset.phase = this.state.phase;
 
     this.root.innerHTML = `
-      <style>${GAME_UI_STYLES}</style>
+      <style>${GAME_UI_STYLES}\n${ARCHIVE_UI_STYLES}</style>
       <div class="ui-frame">
         <div class="slot-hud"></div>
         <div class="slot-stage"></div>
         <div class="slot-hover"></div>
         <div class="slot-modal"></div>
+        <div class="slot-gear"></div>
+        <div class="slot-overlay"></div>
         <div class="toast-layer"><div class="toast"></div></div>
         <div class="ghost-whisper" aria-hidden="true"></div>
         <div class="eyelid-curtain">
@@ -813,8 +871,75 @@ export class GameUI {
     this.renderStage(state);
     this.renderModal();
     this.renderHover();
+    this.renderGlobalChrome(state);
 
     this.lastPhase = state.phase;
+  }
+
+  private renderGlobalChrome(state: GameState): void {
+    const gearSlot = this.root.querySelector<HTMLElement>('.slot-gear');
+    if (gearSlot) {
+      const hasBuiltInGear =
+        state.phase === 'room_explore' ||
+        state.phase === 'desk_audit' ||
+        state.phase === 'day7_overload' ||
+        state.phase === 'day_summary' ||
+        state.phase === 'sleep_transition';
+      gearSlot.innerHTML = hasBuiltInGear ? '' : renderSettingsGearButton();
+    }
+
+    const overlaySlot = this.root.querySelector<HTMLElement>('.slot-overlay');
+    if (!overlaySlot) return;
+
+    if (this.settingsOpen) {
+      const prefs = this.hooks.getAudioPrefs();
+      overlaySlot.innerHTML = renderSettingsModal(prefs.musicMuted, prefs.sfxMuted);
+      return;
+    }
+
+    if (this.archiveBookId) {
+      const item = getBookCatalog().find((b) => b.id === this.archiveBookId);
+      if (item) {
+        const book = item.book;
+        const maxSpread = Math.max(0, Math.ceil(book.pages.length / 2) - 1);
+        const spread = clamp(this.bookSpreadIndex, 0, maxSpread);
+        const leftText = book.pages[spread * 2] ?? '';
+        const rightText = book.pages[spread * 2 + 1] ?? '';
+        overlaySlot.innerHTML = `
+          <div class="modal-backdrop" data-action="close-archive-book"></div>
+          <div class="modal-card modal-book">
+            <h3>归档文献 · ${escapeHtml(book.title)}</h3>
+            <div class="paper-book-spread">
+              <div class="book-page left">${renderPageText(leftText)}</div>
+              <div class="book-spine"></div>
+              <div class="book-page right">${renderPageText(rightText)}</div>
+            </div>
+            <div class="book-nav">
+              <button data-action="archive-book-prev" ${spread <= 0 ? 'disabled' : ''}>← 上一页</button>
+              <span class="book-page-num">${spread * 2 + 1} - ${Math.min(book.pages.length, spread * 2 + 2)} / ${book.pages.length} · ${escapeHtml(book.author)}</span>
+              <button data-action="archive-book-next" ${spread >= maxSpread ? 'disabled' : ''}>下一页 →</button>
+            </div>
+            <div class="modal-foot"><button data-action="close-archive-book">合上文献</button></div>
+          </div>
+        `;
+        return;
+      }
+      this.archiveBookId = null;
+    }
+
+    if (this.archiveModalOpen) {
+      const arch = loadArchive();
+      overlaySlot.innerHTML = `
+        <div class="modal-backdrop" data-action="close-archive-modal"></div>
+        <div class="modal-card" style="width:min(740px,95vw);max-height:90dvh;overflow:auto;">
+          ${renderArchiveShowcase(arch, null)}
+          <div class="modal-foot"><button data-action="close-archive-modal">关闭档案柜</button></div>
+        </div>
+      `;
+      return;
+    }
+
+    overlaySlot.innerHTML = '';
   }
 
   /** 第 7 天高频更新倒计时，不重绘整个工作台 DOM，彻底消除闪烁与触控中断 */
@@ -1034,7 +1159,7 @@ export class GameUI {
         <div class="hud-right">
           <span class="hud-ration">配给：${RATION_LABEL[state.rationTier]}</span>
           <button data-action="open-book">读物 ×${state.unlockedBooks.length}</button>
-          <button data-action="toggle-mute">${this.muted ? '音效：关' : '音效：开'}</button>
+          <button data-action="open-settings" aria-label="系统设置">⚙ 设置</button>
         </div>
       </div>
     `;
@@ -1085,6 +1210,8 @@ export class GameUI {
   }
 
   private titleHtml(): string {
+    const arch = loadArchive();
+    const totalUnlocked = arch.unlockedEndings.length + arch.unlockedBooks.length;
     return `
       <div class="title-screen">
         <h1>最后的会计师</h1>
@@ -1092,11 +1219,15 @@ export class GameUI {
         <p class="ver">V5 · 合规审计模拟器</p>
         <ul class="title-lines">
           <li>07:00 灯亮。你醒来，审单，盖章，喝咖啡，睡觉。</li>
-          <li>连续七天。每天六张单据。每天一份配给。</li>
+          <li>连续七天。每日数份待审单据。每日一份定量配给。</li>
           <li>手册从不出错。管道偶尔会响。</li>
         </ul>
-        <button class="btn-primary btn-big" data-action="start-game">07:00 · 开始值勤</button>
-        <div class="title-foot">Enter / 空格 开始 · M 切换音效</div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;align-items:center;">
+          <button class="btn-primary btn-big" data-action="start-game">07:00 · 开始值勤</button>
+          <button data-action="open-archive-modal">成就展示柜 (${totalUnlocked}/15)</button>
+        </div>
+        ${renderLandscapeGuide()}
+        <div class="title-foot">Enter / 空格 开始 · 右上角 ⚙ 调节音乐与音效</div>
       </div>
     `;
   }
@@ -1164,7 +1295,7 @@ export class GameUI {
 
     return `
       <div class="room-layer">
-        <div class="room-banner">第 ${state.day} 天 · ${escapeHtml(cfg.subtitle)}</div>
+        <div class="room-banner">${escapeHtml(cfg.subtitle)}</div>
         <div class="station-row">${stationButtons}</div>
         <div class="room-dock">
           <button class="${needEat ? 'is-urgent' : ''}" data-target="chute">${needEat ? '① 投放槽 · 待进食' : '① 投放槽'}</button>
@@ -1330,7 +1461,8 @@ export class GameUI {
         <ul class="ending-highlights">
           ${summary.highlights.map((h) => `<li>${escapeHtml(h)}</li>`).join('')}
         </ul>
-        <button class="btn-primary btn-big" data-action="restart-game">重新开始新一轮实验</button>
+        ${renderArchiveShowcase(loadArchive(), resolveEndingId(summary))}
+        <button class="btn-primary btn-big" style="margin-top:14px;" data-action="restart-game">重新开始新一轮实验（保留已解锁成就）</button>
       </div>
     `;
   }
@@ -1620,7 +1752,7 @@ export class GameUI {
     if (books.length === 0) {
       return `
         <h3>实体纸质书</h3>
-        <p>你还没有拾取任何纸质读物。表现良好者，次日食物中会随管道掉落一册受控读物。</p>
+        <p>你还没有拾取任何纸质读物。完成当日审单后，次日食物投放槽中会随配给夹带受控读物或未知纸条。</p>
         <div class="modal-foot"><button data-action="close-modal">关闭</button></div>
       `;
     }
@@ -1967,6 +2099,68 @@ export class GameUI {
         this.toggleMute();
         break;
 
+      case 'open-settings':
+        this.settingsOpen = true;
+        this.renderGlobalChrome(this.controller.getState());
+        break;
+
+      case 'close-settings':
+        this.settingsOpen = false;
+        this.renderGlobalChrome(this.controller.getState());
+        break;
+
+      case 'toggle-music':
+        this.hooks.onToggleMusic();
+        this.renderGlobalChrome(this.controller.getState());
+        break;
+
+      case 'toggle-sfx':
+        this.hooks.onToggleSfx();
+        this.renderGlobalChrome(this.controller.getState());
+        break;
+
+      case 'reset-archive':
+        this.hooks.onResetArchive();
+        this.settingsOpen = false;
+        this.showToast('已清空本地全部结局与读物解锁记录。', 'warn');
+        this.render(this.controller.getState());
+        break;
+
+      case 'open-archive-modal':
+        this.archiveModalOpen = true;
+        this.renderGlobalChrome(this.controller.getState());
+        break;
+
+      case 'close-archive-modal':
+        this.archiveModalOpen = false;
+        this.renderGlobalChrome(this.controller.getState());
+        break;
+
+      case 'open-archive-book': {
+        const id = el.dataset.bookId ?? null;
+        if (id) {
+          this.archiveBookId = id;
+          this.bookSpreadIndex = 0;
+          this.renderGlobalChrome(this.controller.getState());
+        }
+        break;
+      }
+
+      case 'close-archive-book':
+        this.archiveBookId = null;
+        this.renderGlobalChrome(this.controller.getState());
+        break;
+
+      case 'archive-book-prev':
+        this.bookSpreadIndex = Math.max(0, this.bookSpreadIndex - 1);
+        this.renderGlobalChrome(this.controller.getState());
+        break;
+
+      case 'archive-book-next':
+        this.bookSpreadIndex += 1;
+        this.renderGlobalChrome(this.controller.getState());
+        break;
+
       case 'open-book':
         this.hooks.onOpenBook();
         this.openRoomModal('book');
@@ -2239,10 +2433,32 @@ export class GameUI {
     const confirmKey = ev.key === 'Enter' || ev.code === 'Space';
 
     if (key === 'escape') {
+      if (this.settingsOpen) {
+        ev.preventDefault();
+        this.settingsOpen = false;
+        this.renderGlobalChrome(state);
+        return;
+      }
+      if (this.archiveBookId) {
+        ev.preventDefault();
+        this.archiveBookId = null;
+        this.renderGlobalChrome(state);
+        return;
+      }
+      if (this.archiveModalOpen) {
+        ev.preventDefault();
+        this.archiveModalOpen = false;
+        this.renderGlobalChrome(state);
+        return;
+      }
       if (this.activeModal) {
         ev.preventDefault();
         this.closeModal();
       }
+      return;
+    }
+
+    if (this.settingsOpen || this.archiveModalOpen || this.archiveBookId) {
       return;
     }
 

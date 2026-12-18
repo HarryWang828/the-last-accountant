@@ -188,7 +188,7 @@ export class GameController {
   }
 
   /** 从投放槽拾取随食物一起掉下来的实体受控纸质书 */
-  pickupBookFromChute(): { picked: boolean; title?: string; message: string } {
+  pickupBookFromChute(): { picked: boolean; bookId?: string; title?: string; message: string } {
     const book = this.state.pendingBookInChute;
     if (!book || this.state.pickedBookToday) {
       return { picked: false, message: '托盘里没有新的纸质读物。' };
@@ -201,7 +201,7 @@ export class GameController {
     const msg = `从投放槽拾取了实体纸质书：${book.title}。`;
     this.addLog(msg);
     this.emit();
-    return { picked: true, title: book.title, message: msg };
+    return { picked: true, bookId: book.id, title: book.title, message: msg };
   }
 
   /** 咖啡机 QTE 萃取结果结算：成功得完美黑咖啡，失败得必须喝完的垃圾咖啡 */

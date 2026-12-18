@@ -84,6 +84,7 @@ export class RoomScene {
 
   private frontWallGroup!: THREE.Group;
   private deskGroup!: THREE.Group;
+  private plantGroup!: THREE.Group;
   private finaleTower!: FinaleTower;
   private rationGroup!: THREE.Group;
   private wormMeshes: THREE.Mesh[] = [];
@@ -109,6 +110,7 @@ export class RoomScene {
 
   private wallOpenProgress = 0; // 0..1
   private gasProgress = 0; // 0..1
+  private currentRenderH = 224;
   private time = 0;
   private latestState: GameState | null = null;
   private onInteract: (target: InteractiveTarget) => void;
@@ -161,8 +163,8 @@ export class RoomScene {
   private handleResize = (): void => {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    // 锁定低像素渲染高度（216px），制造浓郁 PS1 像素 3D 颗粒感
-    const targetH = 224;
+    // 平时锁定 224px 浓郁 PS1 像素风，第 7 天终幕微升至 288px 让巨塔与隔间细节清晰震撼
+    const targetH = this.currentRenderH;
     const targetW = Math.max(320, Math.round((w / Math.max(1, h)) * targetH));
     this.renderer.setSize(targetW, targetH, false);
     this.camera.aspect = w / Math.max(1, h);
@@ -530,6 +532,7 @@ export class RoomScene {
 
     // ---- 2. 桌上绿植 (Plant) ----
     const plantGroup = new THREE.Group();
+    this.plantGroup = plantGroup;
     const pot = new THREE.Mesh(
       new THREE.CylinderGeometry(0.11, 0.08, 0.16, 8),
       new THREE.MeshStandardMaterial({ color: 0x7c4a35, roughness: 0.9 })
@@ -804,6 +807,14 @@ export class RoomScene {
     if (this.deskGroup) {
       this.deskGroup.visible = !inFinale;
     }
+    if (this.plantGroup) {
+      this.plantGroup.visible = !inFinale;
+    }
+    const desiredH = inFinale ? 288 : 224;
+    if (this.currentRenderH !== desiredH) {
+      this.currentRenderH = desiredH;
+      this.handleResize();
+    }
 
     if (state.phase === 'title' || state.phase === 'wake_up') {
       if (state.day === 1) {
@@ -863,10 +874,15 @@ export class RoomScene {
       shakeY = Math.cos(this.time * 1.1) * 0.015;
     }
 
-    // 墙体开启时的机械震动
+    // 墙体开启时的机械震动 + 粗体高压电弧爆发微震
+    const arcFlash = isFinale ? this.finaleTower.getFlashIntensity() : 0;
     if (phase === 'finale_reveal' && this.wallOpenProgress > 0.02 && this.wallOpenProgress < 0.96) {
       shakeX += (Math.random() - 0.5) * 0.04;
       shakeY += (Math.random() - 0.5) * 0.04;
+    }
+    if (arcFlash > 0.02) {
+      shakeX += (Math.random() - 0.5) * 0.024 * arcFlash;
+      shakeY += (Math.random() - 0.5) * 0.024 * arcFlash;
     }
 
     this.camera.position.set(
@@ -886,14 +902,16 @@ export class RoomScene {
       this.wallOpenProgress = Math.min(1, this.wallOpenProgress + dt * 0.22);
       this.frontWallGroup.position.y = this.wallOpenProgress * 3.35;
 
-      // 惨白强光与巨物纵深雾
-      this.ceilingLight.intensity = 6.2;
+      // 惨白强光 + 高压电弧闪白脉冲 + 通透巨物深渊雾
+      this.ceilingLight.intensity = 5.4 + arcFlash * 2.8;
       this.ceilingLight.color.setHex(0xe8f9ff);
-      this.finaleLight.intensity = 2.4 * this.wallOpenProgress;
-      fog.color.setHex(0x0c1b24);
-      fog.density = 0.038;
-      this.scene.background = new THREE.Color(0x0c1b24);
+      this.finaleLight.intensity = (2.6 + arcFlash * 3.2) * this.wallOpenProgress;
+      this.renderer.toneMappingExposure = 1.05 + arcFlash * 0.38;
+      fog.color.setHex(0x061118);
+      fog.density = 0.024;
+      this.scene.background = new THREE.Color(0x061118);
     } else {
+      this.renderer.toneMappingExposure = 1.05;
       this.frontWallGroup.position.y = 0;
       this.finaleLight.intensity = 0;
 

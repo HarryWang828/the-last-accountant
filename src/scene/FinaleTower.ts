@@ -1,4 +1,5 @@
-import * as THREE from 'three';
+﻿import * as THREE from 'three';
+import { FinaleCells } from './FinaleCells';
 
 export interface FinaleCameraPose {
   pos: THREE.Vector3;
@@ -6,378 +7,417 @@ export interface FinaleCameraPose {
   fov: number;
 }
 
-interface Arc { attr: THREE.BufferAttribute; pos: Float32Array; }
-interface SpinRing { mesh: THREE.Mesh; axis: THREE.Vector3; speed: number; }
-
 const CX = 0, CZ = -22;
-const INNER_R = 12.5, OUTER_R = 17.5;
-const INNER_COUNT = 26, OUTER_COUNT = 32;
-const INNER_LEVELS = 12, OUTER_LEVELS = 10;
-const LEVEL_SPAN = 38, TOWER_MIN = -32, TOWER_MAX = 34;
-const ARC_COUNT = 8, ARC_POINTS = 16, ARC_INTERVAL = 0.05, ARC_START_R = 1.8;
-const PARTICLE_COUNT = 900, MIN_CAM_Z = -4.5, GAP_COS = 0.86;
+const TOWER_BASE = -38, TOWER_TOP = 42;
+const TOWER_H = TOWER_TOP - TOWER_BASE;
+const TOWER_MID = (TOWER_TOP + TOWER_BASE) * 0.5;
+const CONDUIT_COUNT = 22, PARTICLES_PER_CONDUIT = 3;
+const ARC_COUNT = 6, ARC_SEGMENTS = 12;
+const ACT_BLEND = 1.8;
 
-function pixelTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.minFilter = THREE.NearestFilter; tex.magFilter = THREE.NearestFilter; tex.generateMipmaps = false;
-  return tex;
+const X_AXIS = new THREE.Vector3(1, 0, 0);
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
+const _v0 = new THREE.Vector3(), _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
+const _dir = new THREE.Vector3(), _mid = new THREE.Vector3();
+const _pA = new THREE.Vector3(), _lA = new THREE.Vector3();
+const _pB = new THREE.Vector3(), _lB = new THREE.Vector3();
+
+interface StreamLayer { tex: THREE.CanvasTexture; speed: number; }
+interface Conduit { curve: THREE.CatmullRomCurve3; offsets: number[]; }
+interface ArcState { pts: THREE.Vector3[]; life: number; age: number; thick: number; }
+
+function get2D(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
+  const ctx = canvas.getContext('2d');
+  if (ctx === null) throw new Error('FinaleTower: 2D canvas context unavailable');
+  return ctx;
 }
 
-function makeOfficeTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
-  const g = c.getContext('2d');
-  if (g !== null) {
-    g.fillStyle = '#050d12'; g.fillRect(0, 0, 64, 64);
-    g.fillStyle = '#0e1e26'; g.fillRect(5, 5, 54, 54);
-    g.strokeStyle = '#38e8d8'; g.lineWidth = 3; g.strokeRect(2.5, 2.5, 59, 59);
-    g.strokeStyle = 'rgba(80,240,255,0.5)'; g.lineWidth = 1; g.strokeRect(8.5, 8.5, 47, 47);
-    g.fillStyle = '#16252c'; g.fillRect(7, 45, 50, 5);
-    g.fillStyle = '#2ff0d0'; g.fillRect(7, 45, 50, 1);
-    g.fillStyle = '#0a2b1d'; g.fillRect(37, 27, 19, 15);
-    g.fillStyle = '#5aff9a'; g.fillRect(40, 30, 13, 2); g.fillRect(40, 34, 9, 2); g.fillRect(40, 38, 11, 2);
-    g.fillStyle = '#02070a'; g.beginPath(); g.arc(24, 26, 5.5, 0, Math.PI * 2); g.fill(); g.fillRect(16, 31, 17, 14);
-    g.fillStyle = '#0b171d'; g.fillRect(13, 33, 4, 12);
-  }
-  return pixelTexture(c);
-}
-
-function makeShaftTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas'); c.width = 32; c.height = 128;
-  const g = c.getContext('2d');
-  if (g !== null) {
-    const grad = g.createLinearGradient(0, 0, 0, 128);
-    grad.addColorStop(0, '#03070a'); grad.addColorStop(0.5, '#08161d'); grad.addColorStop(1, '#010405');
-    g.fillStyle = grad; g.fillRect(0, 0, 32, 128);
-    for (let y = 0; y < 128; y += 4) {
-      g.fillStyle = y % 8 === 0 ? 'rgba(48,150,160,0.18)' : 'rgba(8,32,40,0.5)'; g.fillRect(0, y, 32, 2);
-    }
-    for (let i = 0; i < 40; i++) {
-      g.fillStyle = 'rgba(130,225,235,0.22)'; g.fillRect((i * 7) % 32, (i * 13) % 128, 1, 3);
-    }
-  }
-  return pixelTexture(c);
-}
-
-function makeCoreTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas'); c.width = 32; c.height = 64;
-  const g = c.getContext('2d');
-  if (g !== null) {
-    g.fillStyle = '#0b1318'; g.fillRect(0, 0, 32, 64);
-    for (let x = 0; x < 32; x += 2) {
-      const v = 20 + ((x * 11) % 26);
-      g.fillStyle = `rgb(${v},${v + 12},${v + 16})`; g.fillRect(x, 0, 2, 64);
-    }
-    for (let y = 0; y < 64; y += 8) { g.fillStyle = 'rgba(70,215,225,0.4)'; g.fillRect(0, y, 32, 1); }
-  }
-  return pixelTexture(c);
+/** Cubic Hermite (zero end tangents) for silky camera transitions. */
+function hermite(t: number): number {
+  const c = THREE.MathUtils.clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
 }
 
 export class FinaleTower {
-  public readonly group: THREE.Group;
-  private readonly geometries: THREE.BufferGeometry[] = [];
-  private readonly materials: THREE.Material[] = [];
-  private readonly textures: THREE.Texture[] = [];
-  private readonly instancedMeshes: THREE.InstancedMesh[] = [];
-  private readonly spinRings: SpinRing[] = [];
-  private readonly arcs: Arc[] = [];
-  private plasmaMat!: THREE.MeshBasicMaterial; private plasmaGlowMat!: THREE.MeshBasicMaterial;
-  private particlePos!: Float32Array; private particleSpeed!: Float32Array; private particleAttr!: THREE.BufferAttribute;
-  private actIndex = 0; private prevActIndex = 0;
-  private actBlend = 1; private actTime = 0; private arcTimer = 0;
-  private readonly spinQuat = new THREE.Quaternion();
-  private readonly poseCur: FinaleCameraPose = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 60 };
-  private readonly posePrev: FinaleCameraPose = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 60 };
-  private readonly poseOut: FinaleCameraPose = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 60 };
+  public readonly group = new THREE.Group();
+  private readonly disposables: Array<{ dispose(): void }> = [];
+  private readonly cells: FinaleCells;
+  private readonly boxGeo: THREE.BoxGeometry;
+  private readonly darkMat: THREE.MeshBasicMaterial;
+  private readonly midMat: THREE.MeshBasicMaterial;
+  private readonly streamLayers: StreamLayer[] = [];
+  private readonly conduits: Conduit[] = [];
+  private readonly arcs: ArcState[] = [];
+  private readonly arcDummy = new THREE.Object3D();
+
+  private scanRing!: THREE.Mesh;
+  private scanHalo!: THREE.Mesh;
+  private scanMat!: THREE.MeshBasicMaterial;
+  private scanHaloMat!: THREE.MeshBasicMaterial;
+  private entropyGeo!: THREE.BufferGeometry;
+  private entropyPos!: Float32Array;
+  private entropyAttr!: THREE.BufferAttribute;
+  private arcMesh!: THREE.InstancedMesh;
+  private arcMat!: THREE.MeshBasicMaterial;
+
+  private flash = 0;
+  private act = 0;
+  private prevAct = 0;
+  private blendT = 1;
 
   constructor() {
-    this.group = new THREE.Group();
-    this.group.visible = false;
-    this.buildShaft(); this.buildTower(); this.buildOffices();
-    this.buildArcs(); this.buildParticles();
-  }
+    this.boxGeo = this.track(new THREE.BoxGeometry(1, 1, 1));
+    this.darkMat = this.mat(0x111613);
+    this.midMat = this.mat(0x232c25);
 
-  private buildShaft(): void {
-    const shaftTex = this.trackTex(makeShaftTexture());
-    shaftTex.wrapS = THREE.RepeatWrapping; shaftTex.repeat.set(3, 1);
-    const shaftGeo = this.trackGeo(new THREE.CylinderGeometry(26, 26, 100, 32, 1, true));
-    const shaftMat = this.trackMat(new THREE.MeshBasicMaterial({ map: shaftTex, side: THREE.BackSide, fog: false }));
-    const shaft = new THREE.Mesh(shaftGeo, shaftMat);
-    shaft.position.set(CX, 0, CZ);
-    this.group.add(shaft);
-    const torusGeo = this.trackGeo(new THREE.TorusGeometry(1, 0.045, 6, 56));
-    const metalMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0x16262e, fog: false }));
-    const glowMat = this.trackMat(new THREE.MeshBasicMaterial({
-      color: 0x2fe6d4, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
-    }));
-    for (let i = 0; i < 7; i++) {
-      for (let k = 0; k < 2; k++) {
-        const ring = new THREE.Mesh(torusGeo, (i + k) % 2 === 0 ? glowMat : metalMat);
-        ring.rotation.x = Math.PI / 2;
-        ring.position.set(CX, -18 + i * 6 + (k === 0 ? -1.1 : 1.1), CZ);
-        ring.scale.setScalar(k === 0 ? INNER_R + 0.6 : OUTER_R + 0.7);
-        this.group.add(ring);
-      }
-    }
+    this.cells = new FinaleCells(CX, CZ);
+    this.group.add(this.cells.group);
+
+    this.buildTower();
+    this.buildScanner();
+    this.buildConduits();
+    this.buildArcs();
+    this.updateArcs(0);
   }
 
   private buildTower(): void {
-    const h = TOWER_MAX - TOWER_MIN;
-    const midY = (TOWER_MAX + TOWER_MIN) / 2;
-    const coreTex = this.trackTex(makeCoreTexture());
-    coreTex.wrapS = THREE.RepeatWrapping; coreTex.wrapT = THREE.RepeatWrapping; coreTex.repeat.set(2, 6);
-    const core = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(1.75, 1.75, h, 20)),
-      this.trackMat(new THREE.MeshBasicMaterial({ map: coreTex, fog: false })),
-    );
-    core.position.set(CX, midY, CZ);
-    this.group.add(core);
-    this.plasmaMat = this.trackMat(new THREE.MeshBasicMaterial({
-      color: 0xbdfbff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
-    }));
-    this.plasmaGlowMat = this.trackMat(new THREE.MeshBasicMaterial({
-      color: 0x2fd8ff, transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
-    }));
-    const plasma = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.9, 0.9, h - 2, 12)), this.plasmaMat);
-    const glow = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(1.5, 1.5, h - 2, 12)), this.plasmaGlowMat);
-    plasma.position.set(CX, midY, CZ); glow.position.set(CX, midY, CZ);
-    this.group.add(plasma, glow);
-    const ringGeo = this.trackGeo(new THREE.TorusGeometry(1, 0.05, 5, 40));
-    const matA = this.trackMat(new THREE.MeshBasicMaterial({
-      color: 0x8ff8ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
-    }));
-    const matB = this.trackMat(new THREE.MeshBasicMaterial({
-      color: 0x2ba8c8, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
-    }));
-    for (let i = 0; i < 9; i++) {
-      const mesh = new THREE.Mesh(ringGeo, i % 2 === 0 ? matA : matB);
-      mesh.position.set(CX, -24 + i * 6, CZ);
-      mesh.rotation.set(Math.PI / 2 * (i % 2 === 0 ? 1 : 0.8), i * 0.7, 0);
-      mesh.scale.setScalar(i % 3 === 0 ? 4.2 : 2.9);
-      this.group.add(mesh);
-      const axis = new THREE.Vector3(Math.cos(i * 1.7), 0.6, Math.sin(i * 1.7)).normalize();
-      this.spinRings.push({ mesh, axis, speed: 0.5 + (i % 4) * 0.22 });
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + 0.18;
+      const outer = new THREE.Mesh(this.boxGeo, i % 2 === 0 ? this.darkMat : this.midMat);
+      outer.position.set(CX + Math.sin(a) * 2.5, TOWER_MID, CZ + Math.cos(a) * 2.5);
+      outer.scale.set(0.62, TOWER_H, 0.62);
+      this.group.add(outer);
+      const inner = new THREE.Mesh(this.boxGeo, this.darkMat);
+      inner.position.set(CX + Math.sin(a + 0.4) * 1.9, TOWER_MID, CZ + Math.cos(a + 0.4) * 1.9);
+      inner.scale.set(0.28, TOWER_H, 0.28);
+      this.group.add(inner);
+    }
+
+    const ringGeo = this.track(new THREE.TorusGeometry(2.74, 0.2, 4, 16));
+    for (let i = 0; i < 11; i++) {
+      const ring = new THREE.Mesh(ringGeo, this.midMat);
+      ring.position.set(CX, -35 + i * 7.4, CZ);
+      ring.rotation.x = Math.PI / 2;
+      this.group.add(ring);
+    }
+
+    const cores: ReadonlyArray<[number, number, number, number, number]> = [
+      [1.5, 10, 0.55, 0.95, 0xa8fff2],
+      [2.0, 5, -0.38, 0.5, 0x54d9c8],
+    ];
+    for (const [r, repY, speed, opacity, color] of cores) {
+      const tex = this.createStreamTexture();
+      tex.repeat.set(2, repY);
+      this.streamLayers.push({ tex, speed });
+      const mat = this.track(new THREE.MeshBasicMaterial({
+        map: tex, color, transparent: true, opacity,
+        blending: THREE.AdditiveBlending, depthWrite: false,
+        side: THREE.DoubleSide, fog: false, toneMapped: false,
+      }));
+      const core = new THREE.Mesh(
+        this.track(new THREE.CylinderGeometry(r, r, TOWER_H, 12, 1, true)),
+        mat,
+      );
+      core.position.set(CX, TOWER_MID, CZ);
+      core.renderOrder = 2;
+      this.group.add(core);
     }
   }
 
-  private buildOffices(): void {
-    const geo = this.trackGeo(new THREE.PlaneGeometry(1.75, 2.1));
-    const mat = this.trackMat(new THREE.MeshBasicMaterial({ map: this.trackTex(makeOfficeTexture()), side: THREE.DoubleSide, fog: false }));
-    const dummy = new THREE.Object3D();
-    const color = new THREE.Color();
-    const rings: Array<[number, number, number]> = [
-      [INNER_R, INNER_COUNT, INNER_LEVELS],
-      [OUTER_R, OUTER_COUNT, OUTER_LEVELS],
-    ];
-    for (const [radius, count, levels] of rings) {
-      const mesh = new THREE.InstancedMesh(geo, mat, count * levels);
-      let idx = 0;
-      for (let l = 0; l < levels; l++) {
-        const y = -LEVEL_SPAN / 2 + (l / (levels - 1)) * LEVEL_SPAN;
-        for (let j = 0; j < count; j++) {
-          const a = (j / count) * Math.PI * 2 + (l % 2) * (Math.PI / count);
-          if (Math.cos(a) > GAP_COS) continue;
-          dummy.position.set(CX + Math.sin(a) * radius, y, CZ + Math.cos(a) * radius);
-          dummy.lookAt(CX, y, CZ); dummy.updateMatrix();
-          mesh.setMatrixAt(idx, dummy.matrix);
-          color.setScalar(0.7 + ((j * 7 + l * 13) % 5) * 0.1); mesh.setColorAt(idx, color);
-          idx++;
-        }
+  private buildScanner(): void {
+    this.scanMat = this.mat(0xff2b38);
+    this.scanRing = new THREE.Mesh(
+      this.track(new THREE.TorusGeometry(3.35, 0.32, 6, 36)),
+      this.scanMat,
+    );
+    this.scanRing.rotation.x = Math.PI / 2;
+    this.scanRing.position.set(CX, 0, CZ);
+    this.group.add(this.scanRing);
+
+    this.scanHaloMat = this.track(new THREE.MeshBasicMaterial({
+      color: 0xff2b38, transparent: true, opacity: 0.14,
+      blending: THREE.AdditiveBlending, depthWrite: false, fog: false, toneMapped: false,
+    }));
+    this.scanHalo = new THREE.Mesh(
+      this.track(new THREE.TorusGeometry(3.35, 1.0, 6, 28)),
+      this.scanHaloMat,
+    );
+    this.scanHalo.rotation.x = Math.PI / 2;
+    this.scanHalo.position.set(CX, 0, CZ);
+    this.scanHalo.renderOrder = 1;
+    this.group.add(this.scanHalo);
+  }
+
+  private buildConduits(): void {
+    const pipeMat = this.mat(0x0c100e);
+    const total = CONDUIT_COUNT * PARTICLES_PER_CONDUIT;
+    this.entropyPos = new Float32Array(total * 3);
+    const colors = new Float32Array(total * 3);
+    const cyan = new THREE.Color(0.35, 0.95, 0.88);
+    const warm = new THREE.Color(0.72, 1.0, 0.4);
+
+    for (let i = 0; i < CONDUIT_COUNT; i++) {
+      // Leave the +Z opening (entry to the player's block) free of pipes.
+      const a = 0.55 + (i / (CONDUIT_COUNT - 1)) * (Math.PI * 2 - 1.1);
+      const y0 = -11 + ((i * 5) % 21);
+      const y1 = THREE.MathUtils.clamp(y0 * 0.5, -15, 15);
+      const sx = Math.sin(a), sz = Math.cos(a);
+      const pts = [
+        new THREE.Vector3(CX + sx * 13.4, y0, CZ + sz * 13.4),
+        new THREE.Vector3(CX + sx * 10.2, y0 - 1.7, CZ + sz * 10.2),
+        new THREE.Vector3(CX + sx * 5.8, y1 - 2.2, CZ + sz * 5.8),
+        new THREE.Vector3(CX + sx * 2.7, y1, CZ + sz * 2.7),
+      ];
+      const curve = new THREE.CatmullRomCurve3(pts);
+      this.group.add(new THREE.Mesh(
+        this.track(new THREE.TubeGeometry(curve, 20, 0.34, 6, false)),
+        pipeMat,
+      ));
+
+      const offsets: number[] = [];
+      for (let k = 0; k < PARTICLES_PER_CONDUIT; k++) {
+        offsets.push((k / PARTICLES_PER_CONDUIT + i * 0.137) % 1);
+        const idx = (i * PARTICLES_PER_CONDUIT + k) * 3;
+        const c = k % 2 === 0 ? cyan : warm;
+        colors[idx] = c.r; colors[idx + 1] = c.g; colors[idx + 2] = c.b;
       }
-      mesh.count = idx;
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor !== null) mesh.instanceColor.needsUpdate = true;
-      mesh.frustumCulled = false;
-      this.instancedMeshes.push(mesh);
-      this.group.add(mesh);
+      this.conduits.push({ curve, offsets });
     }
+
+    this.entropyGeo = this.track(new THREE.BufferGeometry());
+    this.entropyAttr = new THREE.BufferAttribute(this.entropyPos, 3);
+    this.entropyGeo.setAttribute('position', this.entropyAttr);
+    this.entropyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const pMat = this.track(new THREE.PointsMaterial({
+      size: 0.55, sizeAttenuation: true, vertexColors: true,
+      transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending,
+      depthWrite: false, toneMapped: false,
+    }));
+    pMat.fog = false;
+    const points = new THREE.Points(this.entropyGeo, pMat);
+    points.frustumCulled = false;
+    this.group.add(points);
+    this.updateEntropy(0);
   }
 
   private buildArcs(): void {
-    const mat = this.trackMat(new THREE.LineBasicMaterial({
-      color: 0xe6ffff, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
+    const geo = this.track(new THREE.BoxGeometry(1, 1, 1));
+    this.arcMat = this.track(new THREE.MeshBasicMaterial({
+      color: 0xd6fbff, transparent: true, opacity: 0.95,
+      blending: THREE.AdditiveBlending, depthWrite: false, fog: false, toneMapped: false,
     }));
+    this.arcMesh = this.track(new THREE.InstancedMesh(geo, this.arcMat, ARC_COUNT * ARC_SEGMENTS));
+    this.arcMesh.frustumCulled = false;
+    this.arcMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.arcMesh);
+
     for (let i = 0; i < ARC_COUNT; i++) {
-      const pos = new Float32Array(ARC_POINTS * 3);
-      const attr = new THREE.BufferAttribute(pos, 3);
-      const geo = this.trackGeo(new THREE.BufferGeometry());
-      geo.setAttribute('position', attr);
-      const line = new THREE.Line(geo, mat);
-      line.frustumCulled = false;
-      this.group.add(line);
-      const arc: Arc = { attr, pos };
-      this.arcs.push(arc); this.regenArc(arc);
+      const pts: THREE.Vector3[] = [];
+      for (let s = 0; s <= ARC_SEGMENTS; s++) pts.push(new THREE.Vector3());
+      const arc: ArcState = { pts, life: 0.12, age: 0, thick: 0.18 };
+      this.arcs.push(arc);
+      this.resetArc(arc, false);
+      arc.age = Math.random() * arc.life;
     }
   }
 
-  private buildParticles(): void {
-    const pos = new Float32Array(PARTICLE_COUNT * 3);
-    const spd = new Float32Array(PARTICLE_COUNT);
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 1.6 + Math.random() * 6.5;
-      pos[i * 3] = CX + Math.cos(a) * r;
-      pos[i * 3 + 1] = TOWER_MIN + Math.random() * (TOWER_MAX - TOWER_MIN);
-      pos[i * 3 + 2] = CZ + Math.sin(a) * r;
-      spd[i] = 4.5 + Math.random() * 8.5;
+  private resetArc(arc: ArcState, triggerFlash: boolean): void {
+    const ta = Math.random() * Math.PI * 2;
+    const ay = -15 + Math.random() * 36;
+    const a = _v0.set(CX + Math.sin(ta) * 2.65, ay, CZ + Math.cos(ta) * 2.65);
+    const conduit = this.conduits[Math.floor(Math.random() * this.conduits.length)];
+    if (conduit === undefined) return;
+    const b = conduit.curve.getPointAt(0.12 + Math.random() * 0.55, _v2);
+
+    _dir.copy(b).sub(a);
+    const len = _dir.length();
+    _dir.multiplyScalar(1 / Math.max(len, 1e-4));
+    _v1.crossVectors(_dir, Math.abs(_dir.y) > 0.92 ? X_AXIS : Y_AXIS).normalize();
+    _v3.crossVectors(_dir, _v1).normalize();
+    const amp = Math.max(0.65, len * 0.15);
+
+    for (let s = 0; s <= ARC_SEGMENTS; s++) {
+      const k = s / ARC_SEGMENTS;
+      const env = Math.sin(Math.PI * k);
+      const p = arc.pts[s];
+      p.copy(a).lerp(b, k);
+      p.addScaledVector(_v1, (Math.random() - 0.5) * 2 * amp * env);
+      p.addScaledVector(_v3, (Math.random() - 0.5) * 2 * amp * env);
     }
-    this.particlePos = pos;
-    this.particleSpeed = spd;
-    this.particleAttr = new THREE.BufferAttribute(pos, 3);
-    const geo = this.trackGeo(new THREE.BufferGeometry());
-    geo.setAttribute('position', this.particleAttr);
-    const mat = this.trackMat(new THREE.PointsMaterial({
-      color: 0x7ef6ff,
-      size: 0.24,
-      transparent: true,
-      opacity: 0.82,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-    }));
-    const pts = new THREE.Points(geo, mat);
-    pts.frustumCulled = false;
-    this.group.add(pts);
+    arc.thick = 0.14 + Math.random() * 0.1;
+    arc.life = 0.08 + Math.random() * 0.16;
+    arc.age = 0;
+    if (triggerFlash) this.flash = Math.max(this.flash, 0.65 + Math.random() * 0.35);
   }
 
-  private regenArc(arc: Arc): void {
-    const pos = arc.pos;
-    const isRadial = Math.random() < 0.35;
-    const baseAngle = Math.random() * Math.PI * 2;
-    const yStart = isRadial
-      ? -12 + Math.random() * 24
-      : TOWER_MIN + Math.random() * 14;
-    const yEnd = isRadial
-      ? yStart + (Math.random() - 0.5) * 6
-      : yStart + 18 + Math.random() * 24;
-    const rEnd = isRadial ? INNER_R - 0.8 : ARC_START_R + 1.4 + Math.random() * 2.2;
-    const twist = (Math.random() - 0.5) * 3.4;
-
-    for (let i = 0; i < ARC_POINTS; i++) {
-      const t = i / (ARC_POINTS - 1);
-      const jitter = Math.sin(t * Math.PI) * (isRadial ? 1.1 : 1.45);
-      const ang = baseAngle + twist * t;
-      const r = ARC_START_R + (rEnd - ARC_START_R) * t;
-      pos[i * 3] = CX + Math.cos(ang) * r + (Math.random() - 0.5) * jitter;
-      pos[i * 3 + 1] = yStart + (yEnd - yStart) * t + (Math.random() - 0.5) * jitter * 0.6;
-      pos[i * 3 + 2] = CZ + Math.sin(ang) * r + (Math.random() - 0.5) * jitter;
+  private updateEntropy(elapsed: number): void {
+    const arr = this.entropyPos;
+    let idx = 0;
+    for (const conduit of this.conduits) {
+      for (const off of conduit.offsets) {
+        const t = (off + elapsed * 0.28) % 1;
+        conduit.curve.getPointAt(t, _v0);
+        arr[idx] = _v0.x;
+        arr[idx + 1] = _v0.y;
+        arr[idx + 2] = _v0.z;
+        idx += 3;
+      }
     }
-    arc.attr.needsUpdate = true;
+    this.entropyAttr.needsUpdate = true;
+  }
+
+  private updateArcs(dt: number): void {
+    const dummy = this.arcDummy;
+    for (let i = 0; i < ARC_COUNT; i++) {
+      const arc = this.arcs[i];
+      if (arc === undefined) continue;
+      arc.age += dt;
+      if (arc.age >= arc.life) this.resetArc(arc, true);
+      const th = arc.thick;
+      for (let s = 0; s < ARC_SEGMENTS; s++) {
+        const p0 = arc.pts[s], p1 = arc.pts[s + 1];
+        _mid.copy(p0).add(p1).multiplyScalar(0.5);
+        _dir.copy(p1).sub(p0);
+        const segLen = _dir.length();
+        _dir.multiplyScalar(1 / Math.max(segLen, 1e-4));
+        const flick = 0.95 + Math.random() * 0.1;
+        dummy.position.copy(_mid);
+        dummy.position.x += (Math.random() - 0.5) * 0.06;
+        dummy.position.y += (Math.random() - 0.5) * 0.06;
+        dummy.position.z += (Math.random() - 0.5) * 0.06;
+        dummy.quaternion.setFromUnitVectors(Z_AXIS, _dir);
+        dummy.scale.set(th * flick, th * flick, segLen * 1.02);
+        dummy.updateMatrix();
+        this.arcMesh.setMatrixAt(i * ARC_SEGMENTS + s, dummy.matrix);
+      }
+    }
+    this.arcMesh.instanceMatrix.needsUpdate = true;
   }
 
   public setAct(actIndex: number): void {
-    const clamped = Math.max(0, Math.min(4, Math.floor(actIndex)));
-    if (clamped === this.actIndex) return;
-    this.prevActIndex = this.actIndex;
-    this.actIndex = clamped;
-    this.actBlend = 0;
-    this.actTime = 0;
+    const next = Math.max(0, Math.min(4, Math.floor(actIndex)));
+    if (next === this.act) return;
+    this.prevAct = this.act;
+    this.act = next;
+    this.blendT = 0;
   }
 
   public update(dt: number, elapsed: number): void {
-    if (!this.group.visible) return;
-    this.actTime += dt;
-    this.actBlend = Math.min(1, this.actBlend + dt * 0.55);
+    this.cells.update(dt, elapsed);
+    if (this.blendT < 1) this.blendT = Math.min(1, this.blendT + dt / ACT_BLEND);
 
-    const pulse = 0.78 + Math.sin(elapsed * 9.5) * 0.14 + Math.sin(elapsed * 23.0) * 0.08;
-    this.plasmaMat.opacity = Math.min(1, Math.max(0.55, pulse));
-    this.plasmaGlowMat.opacity = 0.2 + Math.abs(Math.sin(elapsed * 4.2)) * 0.18;
+    const scanT = 0.5 - 0.5 * Math.cos(elapsed * 0.75);
+    const scanY = -18 + scanT * 40;
+    this.scanRing.position.y = scanY;
+    this.scanHalo.position.y = scanY;
+    this.scanHaloMat.opacity = 0.1 + 0.1 * scanT + 0.05 * Math.sin(elapsed * 3.4);
+    this.scanMat.color.setRGB(1.0, 0.17 + 0.08 * Math.sin(elapsed * 2.2), 0.22);
 
-    for (const sr of this.spinRings) {
-      this.spinQuat.setFromAxisAngle(sr.axis, sr.speed * dt);
-      sr.mesh.quaternion.premultiply(this.spinQuat);
-    }
+    for (const layer of this.streamLayers) layer.tex.offset.y += layer.speed * dt;
+    this.updateEntropy(elapsed);
+    this.updateArcs(dt);
 
-    this.arcTimer += dt;
-    if (this.arcTimer >= ARC_INTERVAL) {
-      this.arcTimer = 0;
-      for (const arc of this.arcs) {
-        this.regenArc(arc);
-      }
-    }
-
-    const pos = this.particlePos;
-    const spd = this.particleSpeed;
-    for (let i = 0; i < PARTICLE_COUNT; i++) {
-      let y = pos[i * 3 + 1] + spd[i] * dt;
-      if (y > TOWER_MAX) y = TOWER_MIN;
-      pos[i * 3 + 1] = y;
-    }
-    this.particleAttr.needsUpdate = true;
+    this.flash = Math.max(0, this.flash - dt * 7.8);
+    const f = this.flash;
+    this.arcMat.color.setRGB(0.7 + 0.3 * f, 0.92 + 0.08 * f, 1.0);
   }
 
-  private evalActPose(act: number, elapsed: number, wallOpen: number, out: FinaleCameraPose): void {
-    const push = wallOpen * 2.6;
-    const sway = Math.sin(elapsed * 0.28);
-    const lift = Math.cos(elapsed * 0.21);
-
-    switch (act) {
-      case 0:
-        out.pos.set(sway * 0.35, 1.58 + wallOpen * 0.12, Math.max(MIN_CAM_Z, 0.95 - push * 0.55));
-        out.look.set(0, 1.8 + wallOpen * 1.1, CZ);
-        out.fov = 62 - wallOpen * 3;
-        break;
-      case 1:
-        out.pos.set(sway * 0.85, 1.75 + lift * 0.18, Math.max(MIN_CAM_Z, -0.8 - wallOpen * 1.4));
-        out.look.set(sway * 2.2, 3.2 + lift * 1.2, CZ);
-        out.fov = 54;
-        break;
-      case 2:
-        // 局部放大特写：聚焦右侧一圈发光环形办公室与伏案人影
-        out.pos.set(0.65 + sway * 0.35, 1.72, Math.max(MIN_CAM_Z, -2.35));
-        out.look.set(9.2, 2.2 + Math.sin(elapsed * 0.35) * 1.6, CZ + 2.8);
-        out.fov = 34;
-        break;
-      case 3:
-        // 缓慢转向中心电流巨塔与电弧特写
-        out.pos.set(-0.55 + sway * 0.4, 1.65, Math.max(MIN_CAM_Z, -2.45));
-        out.look.set(0, 0.8 + Math.sin(elapsed * 0.4) * 3.5, CZ);
-        out.fov = 40;
-        break;
-      default:
-        // 第五幕：缓退广角俯瞰深渊与千层环形矩阵
-        out.pos.set(sway * 0.5, 1.88, Math.max(MIN_CAM_Z, -1.2));
-        out.look.set(0, 1.1, CZ);
-        out.fov = 66;
-        break;
-    }
+  public getFlashIntensity(): number {
+    return this.flash;
   }
 
   public getCameraPose(elapsed: number, wallOpenProgress: number): FinaleCameraPose {
-    const w = Math.max(0, Math.min(1, wallOpenProgress));
-    this.evalActPose(this.prevActIndex, elapsed, w, this.posePrev);
-    this.evalActPose(this.actIndex, elapsed, w, this.poseCur);
-    const t = this.actBlend * this.actBlend * (3 - 2 * this.actBlend);
-    this.poseOut.pos.lerpVectors(this.posePrev.pos, this.poseCur.pos, t);
-    this.poseOut.look.lerpVectors(this.posePrev.look, this.poseCur.look, t);
-    this.poseOut.fov = this.posePrev.fov + (this.poseCur.fov - this.posePrev.fov) * t;
-    return this.poseOut;
+    const s = hermite(this.blendT);
+    const fovA = this.actPose(this.prevAct, wallOpenProgress, _pA, _lA);
+    const fovB = this.actPose(this.act, wallOpenProgress, _pB, _lB);
+    const pos = _pA.clone().lerp(_pB, s);
+    const look = _lA.clone().lerp(_lB, s);
+    const fov = THREE.MathUtils.lerp(fovA, fovB, s);
+
+    pos.x += Math.sin(elapsed * 0.63) * 0.03;
+    pos.y += Math.sin(elapsed * 0.81 + 1.1) * 0.02;
+    look.y += Math.sin(elapsed * 0.57 + 0.4) * 0.07;
+    return { pos, look, fov };
   }
 
-  private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
-    this.geometries.push(g);
-    return g;
+  private actPose(
+    act: number,
+    wallOpenProgress: number,
+    outPos: THREE.Vector3,
+    outLook: THREE.Vector3,
+  ): number {
+    const w = THREE.MathUtils.clamp(wallOpenProgress, 0, 1);
+    switch (act) {
+      case 0: {
+        const k = hermite(w);
+        outPos.set(0, 1.6, 0.8).lerp(_v0.set(0, 1.7, -3.2), k);
+        outLook.set(0, 2.4, -22).lerp(_v0.set(0, -3.2, -14), k * k);
+        return THREE.MathUtils.lerp(64, 58, k);
+      }
+      case 1:
+        outPos.set(3.8, 1.55, -7.2);
+        outLook.set(6.0, 1.5, -2.2);
+        return 46;
+      case 2:
+        outPos.set(-2.4, -1.2, -10.5);
+        outLook.set(0, 6.5, -22);
+        return 54;
+      case 3:
+        outPos.set(1.2, 2.6, -13.5);
+        outLook.set(0, 1.6, -2.5);
+        return 64;
+      default:
+        outPos.set(0, 1.58, 0.2);
+        outLook.set(0, 1.8, -22);
+        return 62;
+    }
   }
 
-  private trackMat<T extends THREE.Material>(m: T): T {
-    this.materials.push(m);
-    return m;
+  private createStreamTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 64;
+    const ctx = get2D(canvas);
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, 64, 64);
+    for (let i = 0; i < 34; i++) {
+      const x = Math.floor(Math.random() * 16) * 4;
+      const y = Math.floor(Math.random() * 16) * 4;
+      const h = 4 + Math.floor(Math.random() * 3) * 4;
+      const r = Math.random();
+      ctx.fillStyle = r > 0.78 ? '#ffffff' : r > 0.4 ? '#8cffee' : '#1d8f92';
+      ctx.fillRect(x, y, 3, Math.min(h, 64 - y));
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return this.track(tex);
   }
 
-  private trackTex<T extends THREE.Texture>(t: T): T {
-    this.textures.push(t);
-    return t;
+  private mat(color: number): THREE.MeshBasicMaterial {
+    return this.track(new THREE.MeshBasicMaterial({ color, fog: false, toneMapped: false }));
+  }
+
+  private track<T extends { dispose(): void }>(item: T): T {
+    this.disposables.push(item);
+    return item;
   }
 
   public dispose(): void {
-    for (const im of this.instancedMeshes) im.dispose();
-    for (const g of this.geometries) g.dispose();
-    for (const m of this.materials) m.dispose();
-    for (const t of this.textures) t.dispose();
-    this.instancedMeshes.length = 0;
-    this.geometries.length = 0;
-    this.materials.length = 0;
-    this.textures.length = 0;
-    this.spinRings.length = 0;
+    this.cells.dispose();
+    this.group.clear();
+    for (const item of this.disposables) item.dispose();
+    this.disposables.length = 0;
+    this.conduits.length = 0;
     this.arcs.length = 0;
+    this.streamLayers.length = 0;
   }
 }

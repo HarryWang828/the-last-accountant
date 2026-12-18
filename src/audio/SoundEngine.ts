@@ -27,10 +27,13 @@ const EPS = 0.0001;
 export class SoundEngine {
   private ctx: AudioContext | null = null;
 
-  /** 所有一次性音效与环境音的最终汇合点 */
+  /** 所有音频的最终汇合点与独立音乐/音效总线 */
   private masterGain: GainNode | null = null;
+  private musicGain: GainNode | null = null;
+  private sfxGain: GainNode | null = null;
 
-  private muted = false;
+  private musicMuted = false;
+  private sfxMuted = false;
 
   private ambienceMode: AmbienceMode = 'off';
   private ambienceLayer: AmbienceLayer | null = null;
@@ -83,11 +86,21 @@ export class SoundEngine {
         this.ctx = ctx;
 
         const master = ctx.createGain();
-        master.gain.value = this.muted ? 0 : 0.85;
+        master.gain.value = 0.85;
         master.connect(ctx.destination);
         this.masterGain = master;
 
-        this.music = new MusicEngine(ctx, master);
+        const musicBus = ctx.createGain();
+        musicBus.gain.value = this.musicMuted ? 0 : 1;
+        musicBus.connect(master);
+        this.musicGain = musicBus;
+
+        const sfxBus = ctx.createGain();
+        sfxBus.gain.value = this.sfxMuted ? 0 : 1;
+        sfxBus.connect(master);
+        this.sfxGain = sfxBus;
+
+        this.music = new MusicEngine(ctx, musicBus);
         this.music.setProgression(this.musicDay, this.musicSan);
         if (this.musicTrack !== 'off') {
           this.music.setTrack(this.musicTrack);
@@ -111,21 +124,47 @@ export class SoundEngine {
     }
   }
 
-  public setMuted(muted: boolean): void {
-    this.muted = muted;
-    if (this.ctx && this.masterGain) {
+  public setMusicMuted(muted: boolean): void {
+    this.musicMuted = muted;
+    if (this.ctx && this.musicGain) {
       try {
         const now = this.ctx.currentTime;
-        this.masterGain.gain.cancelScheduledValues(now);
-        this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.85, now, 0.02);
+        this.musicGain.gain.cancelScheduledValues(now);
+        this.musicGain.gain.setTargetAtTime(muted ? 0 : 1, now, 0.02);
       } catch {
         /* 忽略 */
       }
     }
   }
 
+  public isMusicMuted(): boolean {
+    return this.musicMuted;
+  }
+
+  public setSfxMuted(muted: boolean): void {
+    this.sfxMuted = muted;
+    if (this.ctx && this.sfxGain) {
+      try {
+        const now = this.ctx.currentTime;
+        this.sfxGain.gain.cancelScheduledValues(now);
+        this.sfxGain.gain.setTargetAtTime(muted ? 0 : 1, now, 0.02);
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }
+
+  public isSfxMuted(): boolean {
+    return this.sfxMuted;
+  }
+
+  public setMuted(muted: boolean): void {
+    this.setMusicMuted(muted);
+    this.setSfxMuted(muted);
+  }
+
   public isMuted(): boolean {
-    return this.muted;
+    return this.musicMuted && this.sfxMuted;
   }
 
   public setMusic(track: MusicTrack, day: number, san: number): void {
@@ -182,12 +221,18 @@ export class SoundEngine {
   }
 
   private getMaster(ctx: AudioContext): GainNode {
-    if (this.masterGain) return this.masterGain;
-    const g = ctx.createGain();
-    g.gain.value = this.muted ? 0 : 0.85;
-    g.connect(ctx.destination);
-    this.masterGain = g;
-    return g;
+    if (this.sfxGain) return this.sfxGain;
+    const master = this.masterGain ?? ctx.createGain();
+    if (!this.masterGain) {
+      master.gain.value = 0.85;
+      master.connect(ctx.destination);
+      this.masterGain = master;
+    }
+    const sfx = ctx.createGain();
+    sfx.gain.value = this.sfxMuted ? 0 : 1;
+    sfx.connect(master);
+    this.sfxGain = sfx;
+    return sfx;
   }
 
   private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
