@@ -21,8 +21,8 @@ function getElementOrThrow<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-function getAmbienceForPhase(phase: GameState['phase']): AmbienceMode {
-  switch (phase) {
+function getAmbienceForState(state: GameState): AmbienceMode {
+  switch (state.phase) {
     case 'title':
     case 'ending_review':
       return 'off';
@@ -34,7 +34,7 @@ function getAmbienceForPhase(phase: GameState['phase']): AmbienceMode {
     case 'gas_reset':
       return 'gas';
     default:
-      return 'room';
+      return state.day >= 7 ? 'overload' : 'room';
   }
 }
 
@@ -475,21 +475,42 @@ function boot(): void {
     }
     roomScene.syncState(state);
     ui.render(state);
-    sound.setAmbience(getAmbienceForPhase(state.phase));
+    sound.setAmbience(getAmbienceForState(state));
     sound.setMusic(getMusicForState(state), state.day, state.san);
   };
 
   controller.subscribe(syncAll);
   syncAll(controller.getState());
 
-  // 终幕快速预览入口（仅手动携带 ?preview=finale 时生效，正常游玩无影响）
+  // 调试直达入口：
+  //   1) 终幕预览：?preview=finale&act=0..4（可加 &crack=1 切换已触发暗格台词）
+  //   2) 指定天数：?day=1..7（可选 &phase=desk|room|wake，默认 desk；可选 &crack=1 解锁暗格）
   const params = new URLSearchParams(window.location.search);
+  const debugDayParam = params.get('day');
   if (params.get('preview') === 'finale') {
     const act = Math.max(0, Math.min(4, Number(params.get('act') ?? '0') || 0));
+    if (params.get('crack') === '1') {
+      controller.getState().secret.pipeReplied = true;
+      controller.getState().secret.compartmentUnlocked = true;
+    }
     finaleStep = act;
     controller.triggerFinaleReveal();
     ui.setFinaleStep(act);
     roomScene.setFinaleAct(act);
+  } else if (debugDayParam !== null) {
+    const day = Number(debugDayParam);
+    if (Number.isFinite(day) && day >= 1 && day <= 7) {
+      const phaseParam = params.get('phase');
+      const targetPhase: 'wake' | 'room' | 'desk' =
+        phaseParam === 'wake' || phaseParam === 'room' ? phaseParam : 'desk';
+      controller.debugJumpToDay(day, targetPhase);
+      if (params.get('crack') === '1') {
+        const st = controller.getState();
+        st.secret.compartmentUnlocked = true;
+        st.secret.pipeReplied = true;
+        ui.render(st);
+      }
+    }
   }
 
   // 第 7 天过载倒计时 & 心跳循环

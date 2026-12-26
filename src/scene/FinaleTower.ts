@@ -357,9 +357,9 @@ export class FinaleTower {
         return THREE.MathUtils.lerp(64, 58, k);
       }
       case 1:
-        outPos.set(3.8, 1.55, -7.2);
-        outLook.set(6.0, 1.5, -2.2);
-        return 46;
+        outPos.set(3.4, 1.55, -9.2);
+        outLook.set(4.72, 1.55, -2.65);
+        return 50;
       case 2:
         outPos.set(-2.4, -1.2, -10.5);
         outLook.set(0, 6.5, -22);

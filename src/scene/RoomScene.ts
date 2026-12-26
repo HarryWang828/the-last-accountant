@@ -85,6 +85,7 @@ export class RoomScene {
   private frontWallGroup!: THREE.Group;
   private deskGroup!: THREE.Group;
   private plantGroup!: THREE.Group;
+  private playerSilhouette!: THREE.Group;
   private finaleTower!: FinaleTower;
   private rationGroup!: THREE.Group;
   private wormMeshes: THREE.Mesh[] = [];
@@ -149,6 +150,7 @@ export class RoomScene {
     this.buildRoomShell();
     this.buildFurniture();
     this.buildDataCenterBackdrop();
+    this.buildPlayerSilhouette();
     this.buildGasParticles();
 
     this.handleResize();
@@ -727,6 +729,52 @@ export class RoomScene {
     this.scene.add(this.gasParticles);
   }
 
+  private buildPlayerSilhouette(): void {
+    const g = new THREE.Group();
+    const dark = new THREE.MeshBasicMaterial({ color: 0x050806 });
+    const rim = new THREE.MeshBasicMaterial({ color: 0x16221c });
+
+    const addPart = (
+      mat: THREE.MeshBasicMaterial,
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      rx = 0,
+      rz = 0
+    ) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(x, y, z);
+      m.rotation.set(rx, 0, rz);
+      g.add(m);
+    };
+
+    // 双腿微开僵立在房间中央偏前，面向升起的前墙 (-Z)
+    addPart(dark, 0.16, 0.78, 0.16, -0.14, 0.39, 0);
+    addPart(dark, 0.16, 0.78, 0.16, 0.14, 0.39, 0);
+    addPart(dark, 0.18, 0.08, 0.24, -0.15, 0.04, -0.05);
+    addPart(dark, 0.18, 0.08, 0.24, 0.15, 0.04, -0.05);
+    // 躯干与微微耸起的双肩（受惊僵硬感）
+    addPart(dark, 0.46, 0.62, 0.24, 0, 1.08, 0.02, -0.08, 0);
+    addPart(rim, 0.48, 0.08, 0.26, 0, 1.37, 0.02, -0.06, 0);
+    // 颈部与后仰仰望铁幕/巨塔的头部
+    addPart(dark, 0.14, 0.12, 0.14, 0, 1.44, 0.04, -0.22, 0);
+    addPart(dark, 0.30, 0.32, 0.30, 0, 1.63, 0.08, -0.34, 0);
+    // 错愕微张并略微抬起的双臂（仿佛下意识后退半步）
+    addPart(dark, 0.13, 0.48, 0.14, -0.31, 1.18, -0.04, -0.28, 0.22);
+    addPart(dark, 0.13, 0.48, 0.14, 0.31, 1.15, -0.02, -0.22, -0.18);
+    // 前臂微微抬起遮挡强光/震惊凝固
+    addPart(dark, 0.11, 0.32, 0.12, -0.39, 1.08, -0.18, -1.05, 0.15);
+    addPart(dark, 0.11, 0.30, 0.12, 0.38, 1.02, -0.16, -0.82, -0.12);
+
+    g.position.set(0, 0, -0.85);
+    g.visible = false;
+    this.playerSilhouette = g;
+    this.scene.add(g);
+  }
+
   public triggerDeskAction(action: DeskMachineryAction): void {
     this.deskAnimTimer = 0;
     if (action === 'intake') {
@@ -809,6 +857,9 @@ export class RoomScene {
     }
     if (this.plantGroup) {
       this.plantGroup.visible = !inFinale;
+    }
+    if (this.playerSilhouette) {
+      this.playerSilhouette.visible = inFinale;
     }
     const desiredH = inFinale ? 288 : 224;
     if (this.currentRenderH !== desiredH) {
@@ -910,38 +961,57 @@ export class RoomScene {
       fog.color.setHex(0x061118);
       fog.density = 0.024;
       this.scene.background = new THREE.Color(0x061118);
+      if (this.playerSilhouette?.visible) {
+        this.playerSilhouette.rotation.y = Math.sin(this.time * 1.1) * 0.035;
+        this.playerSilhouette.position.y = Math.sin(this.time * 2.2) * 0.006;
+      }
     } else {
       this.renderer.toneMappingExposure = 1.05;
       this.frontWallGroup.position.y = 0;
       this.finaleLight.intensity = 0;
 
-      // 日光灯频闪（高天数或低 SAN）
-      let flicker = 1.0;
-      if (phase === 'day7_overload') {
-        flicker = Math.sin(this.time * 36) > 0 ? 1.3 : 0.25;
-      } else if (san < 55 || (state && state.day >= 5)) {
-        const glitch = Math.sin(this.time * 19.3) * Math.sin(this.time * 7.1);
-        if (glitch > 0.84) flicker = 0.35;
-      }
-      this.ceilingLight.intensity = 3.1 * flicker;
+      // 第 7 天全流程（一醒来即生效）充斥红色警报灯光，其余天数正常冷白/低 SAN 频闪
+      const isDay7Alarm = Boolean(state && state.day >= 7);
       const tubeMat = this.tubeMesh.material as THREE.MeshStandardMaterial;
-      tubeMat.emissiveIntensity = 1.4 * flicker;
-
-      if (state?.euphoricActive) {
-        this.ceilingLight.color.setHex(0xffd6e7);
-        fog.color.setHex(0x1b1018);
-        fog.density = 0.13;
-        this.scene.background = new THREE.Color(0x1b1018);
-      } else if (san < 40 || phase === 'day7_overload') {
-        this.ceilingLight.color.setHex(0x9be0a8);
-        fog.color.setHex(0x0a100c);
-        fog.density = 0.17;
-        this.scene.background = new THREE.Color(0x0a100c);
+      if (isDay7Alarm) {
+        const pulse = 0.5 + 0.5 * Math.sin(this.time * 7.5);
+        const strobe = Math.sin(this.time * 24) > 0.75 ? 0.35 : 1.0;
+        const alarmFactor = (0.38 + 0.85 * pulse) * strobe;
+        this.ceilingLight.color.setHex(0xff2626);
+        this.ceilingLight.intensity = (phase === 'day7_overload' ? 6.2 : 5.2) * alarmFactor;
+        tubeMat.color.setHex(0xff5252);
+        tubeMat.emissive.setHex(0xff1a1a);
+        tubeMat.emissiveIntensity = 2.6 * alarmFactor;
+        fog.color.setHex(0x240606);
+        fog.density = 0.095;
+        this.scene.background = new THREE.Color(0x240606);
       } else {
-        this.ceilingLight.color.setHex(0xd9e6c3);
-        fog.color.setHex(0x090c0a);
-        fog.density = 0.135;
-        this.scene.background = new THREE.Color(0x090c0a);
+        let flicker = 1.0;
+        if (san < 55 || (state && state.day >= 5)) {
+          const glitch = Math.sin(this.time * 19.3) * Math.sin(this.time * 7.1);
+          if (glitch > 0.84) flicker = 0.35;
+        }
+        this.ceilingLight.intensity = 3.1 * flicker;
+        tubeMat.color.setHex(0xe6f0d0);
+        tubeMat.emissive.setHex(0xd9e8b8);
+        tubeMat.emissiveIntensity = 1.4 * flicker;
+
+        if (state?.euphoricActive) {
+          this.ceilingLight.color.setHex(0xffd6e7);
+          fog.color.setHex(0x1b1018);
+          fog.density = 0.13;
+          this.scene.background = new THREE.Color(0x1b1018);
+        } else if (san < 40) {
+          this.ceilingLight.color.setHex(0x9be0a8);
+          fog.color.setHex(0x0a100c);
+          fog.density = 0.17;
+          this.scene.background = new THREE.Color(0x0a100c);
+        } else {
+          this.ceilingLight.color.setHex(0xd9e6c3);
+          fog.color.setHex(0x090c0a);
+          fog.density = 0.135;
+          this.scene.background = new THREE.Color(0x090c0a);
+        }
       }
     }
 
@@ -973,10 +1043,13 @@ export class RoomScene {
     }
 
     // 5. CRT 绿灯呼吸/报警 + 工作台物理机械动画
-    if (phase === 'day7_overload') {
-      this.deskLight.color.setHex(Math.sin(this.time * 18) > 0 ? 0xff2d2d : 0x4bff8c);
+    if (phase === 'day7_overload' || (state && state.day >= 7 && phase !== 'finale_reveal' && phase !== 'gas_reset')) {
+      const redPhase = Math.sin(this.time * (phase === 'day7_overload' ? 18 : 9)) > -0.25;
+      this.deskLight.color.setHex(redPhase ? 0xff2222 : 0x6b1010);
+      this.deskLight.intensity = redPhase ? 2.6 : 1.1;
     } else {
       this.deskLight.color.setHex(0x5eff9e);
+      this.deskLight.intensity = 1.1;
     }
 
     if (this.deskAnimMode !== 'idle') {

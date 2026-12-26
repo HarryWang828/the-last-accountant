@@ -58,10 +58,13 @@ body {
   transition: opacity 0.4s ease, box-shadow 0.4s ease;
 }
 
+#app[data-day='7'][data-phase='wake_up'] #fx-overlay,
+#app[data-day='7'][data-phase='room_explore'] #fx-overlay,
 #app[data-phase='day7_overload'] #fx-overlay,
 #app[data-phase='early_collapse'] #fx-overlay {
-  box-shadow: inset 0 0 90px rgba(255, 45, 45, 0.42);
-  animation: fxAlarmPulse 0.7s steps(2, end) infinite;
+  box-shadow: inset 0 0 120px rgba(255, 28, 28, 0.62);
+  background: rgba(120, 8, 8, 0.14);
+  animation: fxAlarmPulse 0.72s steps(2, end) infinite;
 }
 
 #app[data-phase='gas_reset'] #fx-overlay {

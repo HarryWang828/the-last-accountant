@@ -592,6 +592,37 @@ export class GameController {
     this.emit();
   }
 
+  /** 调试直跳指定天数与阶段（不污染正常流程，供 ?day=1..7 测试使用） */
+  debugJumpToDay(day: number, targetPhase: 'wake' | 'room' | 'desk' = 'desk'): void {
+    const safeDay = clamp(Math.floor(day), 1, DAYS.length);
+    this.state = createInitialState();
+    this.state.day = safeDay;
+    this.state.san = safeDay >= 7 ? 24 : 85;
+    this.state.minSan = this.state.san;
+    this.state.hunger = 80;
+    this.state.minHunger = 80;
+    this.state.startedDeskToday = targetPhase === 'desk';
+    if (targetPhase === 'wake') {
+      this.state.phase = 'wake_up';
+      this.state.station = 'bed';
+    } else if (targetPhase === 'room') {
+      this.state.phase = 'room_explore';
+      this.state.station = 'room';
+    } else {
+      this.state.station = 'desk';
+      if (this.getCurrentDayConfig().isOverloadDay) {
+        this.state.phase = 'day7_overload';
+        this.state.overloadProcessed = 0;
+        this.state.overloadTimerSec = 24;
+        this.state.overloadLastBonusSec = 0;
+      } else {
+        this.state.phase = 'desk_audit';
+      }
+    }
+    this.addLog(`[DEBUG] 直跳第 ${safeDay} 天 (${this.state.phase})`);
+    this.emit();
+  }
+
   triggerFinaleReveal(): void {
     this.state.phase = 'finale_reveal';
     this.state.station = 'wall';

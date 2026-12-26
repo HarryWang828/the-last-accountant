@@ -37,6 +37,13 @@ import {
   renderSettingsGearButton,
   renderSettingsModal
 } from './ArchiveShowcase';
+import {
+  DESK_TUTORIAL_CSS,
+  TUTORIAL_STEPS,
+  TutorialStepSpec,
+  positionDeskTutorial,
+  renderDeskTutorialLayerHtml
+} from './DeskTutorial';
 
 export interface UIHooks {
   onStartGame: () => void;
@@ -162,6 +169,16 @@ const FINALE_ACTS: FinaleAct[] = [
     ]
   }
 ];
+
+const FINALE_ACT3_IGNORED: FinaleAct = {
+  title: '第三幕 · 从未被撬开的那颗螺丝',
+  lines: [
+    '顺便一提：工作台左下角那颗为你特意松开 2 毫米的螺丝，你真的一眼都没多看吗？',
+    '真空管道里连着敲了三天提示，晨报上的线索几乎就差直接贴在你脸上了。',
+    '暗格里的【CRACK_07】甚至没等到你去敲那三下——作为「完美的碳基印章」，你连一点点多余的好奇心都没有。',
+    '……说真的，你到底是怎么忍住不去拧一下的？算了，这也省了我们不少算力。'
+  ]
+};
 
 function escapeHtml(input: string): string {
   return String(input)
@@ -714,6 +731,10 @@ export class GameUI {
   private settingsOpen = false;
   private archiveModalOpen = false;
   private archiveBookId: string | null = null;
+  private tutorialLayer: HTMLElement | null = null;
+  private tutorialDismissed = false;
+  private tutorialManualDone = false;
+  private tutorialWarningDone = false;
   private bookModalId: string | null = null;
   private bookSpreadIndex = 0;
 
@@ -785,14 +806,16 @@ export class GameUI {
 
     this.appEl.classList.add('game-ui-mounted');
     this.appEl.dataset.phase = this.state.phase;
+    this.appEl.dataset.day = String(this.state.day);
 
     this.root.innerHTML = `
-      <style>${GAME_UI_STYLES}\n${ARCHIVE_UI_STYLES}</style>
+      <style>${GAME_UI_STYLES}\n${ARCHIVE_UI_STYLES}\n${DESK_TUTORIAL_CSS}</style>
       <div class="ui-frame">
         <div class="slot-hud"></div>
         <div class="slot-stage"></div>
         <div class="slot-hover"></div>
         <div class="slot-modal"></div>
+        ${renderDeskTutorialLayerHtml()}
         <div class="slot-gear"></div>
         <div class="slot-overlay"></div>
         <div class="toast-layer"><div class="toast"></div></div>
@@ -823,6 +846,7 @@ export class GameUI {
       this.curtainEl = curtain;
       this.curtainCaption = caption;
     }
+    this.tutorialLayer = this.root.querySelector<HTMLElement>('.dt-layer');
 
     // 低 SAN / 后期幽灵余光定时闪现（每 28s 检测一次，仅闪 260ms，绝不阻挡操作）
     this.ghostInterval = window.setInterval(() => {
@@ -846,6 +870,7 @@ export class GameUI {
     window.addEventListener('pointerup', this.handleDeskPointerUp);
     window.addEventListener('pointercancel', this.handleDeskPointerUp);
     window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('resize', this.handleWindowResize);
 
     this.render(this.state);
   }
@@ -857,6 +882,7 @@ export class GameUI {
     if (!this.hudSlot) return;
 
     this.appEl.dataset.phase = state.phase;
+    this.appEl.dataset.day = String(state.day);
     this.syncCurtain(state.phase);
 
     if (state.phase !== 'room_explore' && this.activeModal) {
@@ -872,6 +898,7 @@ export class GameUI {
     this.renderModal();
     this.renderHover();
     this.renderGlobalChrome(state);
+    this.updateDeskTutorial(state);
 
     this.lastPhase = state.phase;
   }
@@ -1026,6 +1053,7 @@ export class GameUI {
     window.removeEventListener('pointerup', this.handleDeskPointerUp);
     window.removeEventListener('pointercancel', this.handleDeskPointerUp);
     window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('resize', this.handleWindowResize);
     this.cancelQte();
     this.cancelEating();
     this.clearTimers();
@@ -1058,6 +1086,7 @@ export class GameUI {
 
     this.appEl.classList.remove('game-ui-mounted');
     delete this.appEl.dataset.phase;
+    delete this.appEl.dataset.day;
     this.root.innerHTML = '';
   }
 
@@ -1364,7 +1393,12 @@ export class GameUI {
 
   private finaleHtml(): string {
     const idx = clamp(this.finaleStepIndex, 0, FINALE_ACTS.length - 1);
-    const act = FINALE_ACTS[idx];
+    const st = this.controller.getState();
+    const discoveredCrack07 =
+      st.secret.compartmentUnlocked ||
+      st.secret.pipeReplied ||
+      st.allRecords.some((r) => r.day < 7 && r.followedRebel);
+    const act = idx === 2 && !discoveredCrack07 ? FINALE_ACT3_IGNORED : FINALE_ACTS[idx];
     const lines = act.lines.map((l) => `<p>${escapeHtml(l)}</p>`).join('');
     const dots = FINALE_ACTS.map(
       (_, i) => `<i class="${i === idx ? 'is-on' : i < idx ? 'is-done' : ''}"></i>`
@@ -1513,11 +1547,45 @@ export class GameUI {
     this.applyDeskTransform();
   }
 
+  private getActiveTutorialStep(state: GameState): TutorialStepSpec | null {
+    if (this.tutorialDismissed || state.day !== 1 || state.phase !== 'desk_audit') {
+      return null;
+    }
+    if (this.settingsOpen || this.archiveModalOpen || this.archiveBookId || this.activeModal) {
+      return null;
+    }
+    if (state.currentVoucherIndex === 0) {
+      if (this.deskStep === 'await_intake') return TUTORIAL_STEPS.intake;
+      if (this.deskStep === 'under_stamper') {
+        return this.tutorialManualDone ? TUTORIAL_STEPS.decision : TUTORIAL_STEPS.manual;
+      }
+      if (this.deskStep === 'await_archive') return TUTORIAL_STEPS.archive;
+      return null;
+    }
+    if (state.currentVoucherIndex === 1 && !this.tutorialWarningDone) {
+      return TUTORIAL_STEPS.warning;
+    }
+    return null;
+  }
+
+  private updateDeskTutorial(state: GameState = this.controller.getState()): void {
+    const layer = this.tutorialLayer;
+    if (!layer) return;
+    const spec = this.getActiveTutorialStep(state);
+    const deskScope = this.root.querySelector<HTMLElement>('.slot-desk');
+    positionDeskTutorial(layer, spec, deskScope);
+  }
+
+  private handleWindowResize = (): void => {
+    this.updateDeskTutorial(this.controller.getState());
+  };
+
   private applyDeskTransform(): void {
     const shell = this.root.querySelector<HTMLElement>('.slot-desk > .desk-shell');
     if (!shell) return;
     shell.style.transform = `translate3d(${Math.round(this.deskOffsetX)}px, ${Math.round(this.deskOffsetY)}px, 0)`;
     shell.classList.toggle('is-dragging', this.deskDragging);
+    this.updateDeskTutorial(this.controller.getState());
   }
 
   private handleDeskPointerDown = (ev: PointerEvent): void => {
@@ -2042,6 +2110,12 @@ export class GameUI {
       return;
     }
 
+    const crtEl = rawTarget.closest<HTMLElement>('.crt-monitor');
+    if (crtEl && !this.tutorialManualDone && this.getActiveTutorialStep(this.controller.getState())?.key === 'manual') {
+      this.tutorialManualDone = true;
+      this.updateDeskTutorial(this.controller.getState());
+    }
+
     const tabEl = rawTarget.closest<HTMLElement>('[data-tab]');
     if (tabEl) {
       const tab = tabEl.dataset.tab;
@@ -2088,8 +2162,28 @@ export class GameUI {
   private handleAction(action: string, el: HTMLElement): void {
     switch (action) {
       case 'start-game':
+        this.tutorialDismissed = false;
+        this.tutorialManualDone = false;
+        this.tutorialWarningDone = false;
         this.hooks.onStartGame();
         break;
+
+      case 'tutorial-skip':
+        this.tutorialDismissed = true;
+        this.updateDeskTutorial(this.controller.getState());
+        break;
+
+      case 'tutorial-next': {
+        const st = this.controller.getState();
+        const cur = this.getActiveTutorialStep(st);
+        if (cur?.key === 'manual') {
+          this.tutorialManualDone = true;
+        } else if (cur?.key === 'warning') {
+          this.tutorialWarningDone = true;
+        }
+        this.updateDeskTutorial(st);
+        break;
+      }
 
       case 'finish-wake-up':
         this.hooks.onFinishWakeUp();
@@ -2298,6 +2392,9 @@ export class GameUI {
         break;
 
       case 'restart-game':
+        this.tutorialDismissed = false;
+        this.tutorialManualDone = false;
+        this.tutorialWarningDone = false;
         this.hooks.onRestartGame();
         break;
 
